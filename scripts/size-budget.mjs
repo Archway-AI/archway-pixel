@@ -1,0 +1,35 @@
+// Size budgets, run from a package directory (`pnpm size` runs every package's). Each row is reported on its own and each is strict, and CI fails when one is over.
+// A budget is the size measured on 2026-12-06 plus a small margin (about 3%, rounded up to 64 B), so growth of a few hundred bytes is a visible, reviewed change.
+// Measured sizes that day, gzip level 9, and the budgets:
+//   pixel core    iife (script build)            5652 B -> 5888 B      pixel core    esm (import { init })          5556 B -> 5824 B
+//   pixel shopify iife (core + Shopify layer)   10550 B -> 10880 B     pixel shopify esm (import { initShopify })   9573 B -> 9856 B
+//   cmp           iife (script build)           11117 B -> 11456 B
+// The ESM rows bundle the built package (dist/) with esbuild, tree-shaken and minified, the way an app that imports one function pays for it.
+import { build } from "esbuild";
+import { readFileSync } from "node:fs";
+import { gzipSync } from "node:zlib";
+
+const gzip = (buffer) => gzipSync(buffer, { level: 9 }).length;
+const esm = async (contents) => (await build({ stdin: { contents, resolveDir: process.cwd() }, bundle: true, minify: true, format: "esm", write: false, target: "es2022", logLevel: "silent" })).outputFiles[0].contents;
+const name = JSON.parse(readFileSync("package.json", "utf8")).name;
+
+const rows = {
+  "@archwayai/pixel": async () => [
+    { group: "core", label: "iife (plain <script>)", budget: 5888, bytes: gzip(readFileSync("dist/archway-pixel.global.js")) },
+    { group: "core", label: "esm (import { init })", budget: 5824, bytes: gzip(await esm('export { init } from "./dist/index.js";')) },
+    { group: "shopify", label: "iife (plain <script>, core + Shopify layer)", budget: 10880, bytes: gzip(readFileSync("dist/archway-pixel-shopify.global.js")) },
+    { group: "shopify", label: "esm (import { initShopify })", budget: 9856, bytes: gzip(await esm('export { initShopify } from "./dist/shopify/index.js";')) },
+  ],
+  "@archwayai/cmp": async () => [
+    { group: "cmp", label: "iife (plain <script>)", budget: 11456, bytes: gzip(readFileSync("dist/archway-cmp.global.js")) },
+  ],
+}[name];
+if (!rows) throw new Error(`no size budget for ${name}`);
+
+let failed = false;
+for (const { group, label, budget, bytes } of await rows()) {
+  const ok = bytes <= budget;
+  failed ||= !ok;
+  console.log(`${ok ? "ok  " : "FAIL"} ${group.padEnd(7)} ${label}: ${bytes} B gzip (budget ${budget} B)`);
+}
+process.exit(failed ? 1 : 0);

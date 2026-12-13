@@ -1,0 +1,5 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": { "emitDeclarationOnly": true, "declaration": true, "outDir": "dist", "rootDir": "src", "noEmit": false, "types": [] },
+  "include": ["src"]
+}

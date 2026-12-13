@@ -1,0 +1,89 @@
+{
+  "name": "@archwayai/cmp",
+  "version": "1.0.0",
+  "description": "Archway CMP: open-source consent banner and privacy signals for Shopify Customer Privacy API, Google Consent Mode v2, Global Privacy Control, and IAB TCF v2.4 readiness",
+  "keywords": [
+    "archway",
+    "cmp",
+    "consent",
+    "privacy",
+    "gdpr",
+    "ccpa",
+    "gpc",
+    "google-consent-mode",
+    "shopify",
+    "tcf"
+  ],
+  "author": "Archway AI",
+  "license": "Apache-2.0",
+  "type": "module",
+  "sideEffects": [
+    "./dist/archway-cmp.global.js",
+    "*.css"
+  ],
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./react": {
+      "types": "./dist/react.d.ts",
+      "import": "./dist/react.js"
+    },
+    "./tcf": {
+      "types": "./dist/tcf.d.ts",
+      "import": "./dist/tcf.js"
+    },
+    "./regions": {
+      "types": "./dist/regions.d.ts",
+      "import": "./dist/regions.js"
+    },
+    "./adapters": {
+      "types": "./dist/adapters.d.ts",
+      "import": "./dist/adapters.js"
+    },
+    "./archway-cmp.css": "./dist/archway-cmp.css",
+    "./iife": "./dist/archway-cmp.global.js"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "scripts": {
+    "build": "node ../../scripts/build-package.mjs cmp && node -e \"require('node:fs').copyFileSync('src/banner/archway-cmp.css','dist/archway-cmp.css')\"",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "node --test \"src/**/*.test.mjs\" && vitest run",
+    "size": "node ../../scripts/size-budget.mjs"
+  },
+  "dependencies": {
+    "@iabtechlabtcf/cmpapi": "1.5.22",
+    "@iabtechlabtcf/core": "1.5.22"
+  },
+  "peerDependencies": {
+    "react": ">=18"
+  },
+  "peerDependenciesMeta": {
+    "react": {
+      "optional": true
+    }
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Archway-AI/archway-pixel.git",
+    "directory": "packages/cmp"
+  },
+  "bugs": {
+    "url": "https://github.com/Archway-AI/archway-pixel/issues"
+  },
+  "homepage": "https://github.com/Archway-AI/archway-pixel/tree/main/packages/cmp#readme"
+}

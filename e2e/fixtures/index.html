@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Fixture shop</title>
+  <link rel="stylesheet" href="/cmp.css">
+  <!-- The "edge" writes the region it got from a request header. -->
+  <script>window.__ARCHWAY_REGION__ = __REGION__;</script>
+  <script src="/cmp.js" data-policy-revision="2026-12" data-shop="fixture.myshopify.com" data-record-endpoint="/api/consent"></script>
+  <script src="/pixel.js"></script>
+  <script>
+    ArchwayPixelShopify.init({ collector: "/api/collect", token: "fixture-token", flushMs: 100 });
+  </script>
+</head>
+<body>
+  <main>
+    <h1>Fixture shop</h1>
+    <p>A page with no request to any Shopify host.</p>
+  </main>
+  <script>
+    // A Shopify-style custom pixel, written against analytics.subscribe exactly as Shopify documents it.
+    window.__received = [];
+    const analytics = ArchwayPixelShopify.analytics;
+    analytics.subscribe("all_events", (event) => window.__received.push({ name: event.name, id: event.id, hasClientId: !!event.clientId }));
+    analytics.publish("page_viewed", {});
+  </script>
+</body>
+</html>

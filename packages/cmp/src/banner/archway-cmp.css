@@ -1,0 +1,85 @@
+/* @archwayai/cmp default banner styles. Theme with CSS variables only. */
+.archway-cmp {
+  --archway-cmp-surface: #ffffff;
+  --archway-cmp-text: #18181b;
+  --archway-cmp-accent: #114d48;
+  --archway-cmp-on-accent: #ffffff;
+  --archway-cmp-radius: 8px;
+  --archway-cmp-font: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --archway-cmp-shadow: 0 8px 32px rgb(0 0 0 / 0.18);
+  --archway-cmp-z: 2147483000;
+  font-family: var(--archway-cmp-font);
+  color: var(--archway-cmp-text);
+}
+.archway-cmp-visually-hidden,
+.archway-cmp-live {
+  position: absolute !important;
+  width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden;
+  clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; border: 0;
+}
+.archway-cmp-dialog {
+  position: fixed;
+  z-index: var(--archway-cmp-z);
+  inset: auto 1rem 1rem 1rem;
+  max-width: 40rem;
+  max-height: calc(100vh - 2rem);
+  margin-inline: auto;
+  overflow: auto;
+  box-sizing: border-box;
+  padding: 1.25rem;
+  background: var(--archway-cmp-surface);
+  color: var(--archway-cmp-text);
+  border-radius: var(--archway-cmp-radius);
+  box-shadow: var(--archway-cmp-shadow);
+  font-family: var(--archway-cmp-font);
+  font-size: 0.9375rem;
+  line-height: 1.45;
+  animation: archway-cmp-in 160ms ease-out;
+}
+.archway-cmp-dialog[hidden] { display: none; }
+.archway-cmp-dialog[data-layer="preferences"] { inset: 1rem; max-height: none; margin: auto; height: fit-content; max-width: 34rem; }
+.archway-cmp-title { margin: 0 0 0.5rem; font-size: 1.125rem; font-weight: 650; }
+.archway-cmp-title:focus { outline: none; }
+.archway-cmp-title:focus-visible { outline: 2px solid var(--archway-cmp-accent); outline-offset: 2px; }
+.archway-cmp-description, .archway-cmp-gpc, .archway-cmp-category-description { margin: 0 0 0.75rem; }
+.archway-cmp-gpc { font-weight: 600; }
+.archway-cmp-links { display: flex; flex-wrap: wrap; gap: 0.25rem 1rem; margin: 0 0 1rem; padding: 0; list-style: none; }
+.archway-cmp a { color: var(--archway-cmp-accent); text-decoration: underline; }
+.archway-cmp-categories { margin: 0 0 1rem; padding: 0; border: 0; }
+.archway-cmp-category { display: grid; grid-template-columns: auto 1fr; gap: 0 0.75rem; align-items: center; padding: 0.625rem 0; border-top: 1px solid color-mix(in srgb, var(--archway-cmp-text) 15%, transparent); }
+.archway-cmp-category label { font-weight: 600; cursor: pointer; }
+.archway-cmp-category-description { grid-column: 2; margin: 0.125rem 0 0; font-size: 0.875rem; }
+.archway-cmp-category input[role="switch"] {
+  appearance: none; position: relative; width: 2.5rem; height: 1.5rem; margin: 0; cursor: pointer;
+  border-radius: 999px; background: color-mix(in srgb, var(--archway-cmp-text) 30%, transparent);
+  transition: background-color 120ms ease;
+}
+.archway-cmp-category input[role="switch"]::after {
+  content: ""; position: absolute; top: 0.1875rem; left: 0.1875rem; width: 1.125rem; height: 1.125rem;
+  border-radius: 50%; background: var(--archway-cmp-surface); transition: transform 120ms ease;
+}
+.archway-cmp-category input[role="switch"]:checked { background: var(--archway-cmp-accent); }
+.archway-cmp-category input[role="switch"]:checked::after { transform: translateX(1rem); }
+.archway-cmp-category input[role="switch"]:disabled { cursor: not-allowed; opacity: 0.6; }
+.archway-cmp-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.archway-cmp-button, .archway-cmp-reopen {
+  min-height: 44px; padding: 0.5rem 1rem; font: inherit; font-weight: 600; cursor: pointer;
+  border-radius: var(--archway-cmp-radius); border: 2px solid var(--archway-cmp-accent);
+}
+.archway-cmp-button--primary { flex: 1 1 10rem; background: var(--archway-cmp-accent); color: var(--archway-cmp-on-accent); }
+.archway-cmp-button--secondary { flex: 1 1 10rem; background: transparent; color: var(--archway-cmp-accent); }
+.archway-cmp-button--link { border-color: transparent; background: transparent; color: var(--archway-cmp-accent); text-decoration: underline; }
+.archway-cmp-button:focus-visible, .archway-cmp-reopen:focus-visible, .archway-cmp input:focus-visible, .archway-cmp a:focus-visible {
+  outline: 3px solid var(--archway-cmp-accent); outline-offset: 2px;
+}
+.archway-cmp-reopen {
+  position: fixed; z-index: var(--archway-cmp-z); left: 1rem; bottom: 1rem;
+  background: var(--archway-cmp-surface); color: var(--archway-cmp-text); box-shadow: var(--archway-cmp-shadow);
+  font-family: var(--archway-cmp-font); font-size: 0.875rem;
+}
+.archway-cmp-reopen[hidden] { display: none; }
+@keyframes archway-cmp-in { from { opacity: 0; transform: translateY(0.5rem); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) {
+  .archway-cmp-dialog { animation: none; }
+  .archway-cmp-category input[role="switch"], .archway-cmp-category input[role="switch"]::after { transition: none; }
+}

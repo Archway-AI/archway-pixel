@@ -1,0 +1,95 @@
+{
+  "name": "@archwayai/pixel",
+  "version": "3.1.0",
+  "description": "Archway Pixel: vendor-neutral first-party browser analytics (Archway Event Spec 1) with Shopify Customer Events, Hydrogen, React, and GA4 compatibility layers",
+  "keywords": [
+    "archway",
+    "analytics",
+    "pixel",
+    "first-party",
+    "ecommerce",
+    "shopify",
+    "hydrogen",
+    "ga4",
+    "consent",
+    "privacy"
+  ],
+  "author": "Archway AI",
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "sideEffects": false,
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./shopify": {
+      "types": "./dist/shopify/index.d.ts",
+      "import": "./dist/shopify/index.js"
+    },
+    "./ga4": {
+      "types": "./dist/ga4.d.ts",
+      "import": "./dist/ga4.js"
+    },
+    "./plugins": {
+      "types": "./dist/plugins.d.ts",
+      "import": "./dist/plugins.js"
+    },
+    "./in-app": {
+      "types": "./dist/in-app.d.ts",
+      "import": "./dist/in-app.js"
+    },
+    "./hydrogen": {
+      "types": "./dist/hydrogen/index.d.ts",
+      "import": "./dist/hydrogen/index.js"
+    },
+    "./react": {
+      "types": "./dist/react.d.ts",
+      "import": "./dist/react.js"
+    },
+    "./schema.json": "./dist/schema.json",
+    "./iife": "./dist/archway-pixel.global.js",
+    "./iife-shopify": "./dist/archway-pixel-shopify.global.js"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "scripts": {
+    "build": "node ../../scripts/build-package.mjs pixel",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "size": "node ../../scripts/size-budget.mjs",
+    "test": "vitest run"
+  },
+  "peerDependencies": {
+    "react": ">=18",
+    "@shopify/hydrogen": ">=2025.1.0"
+  },
+  "peerDependenciesMeta": {
+    "react": {
+      "optional": true
+    },
+    "@shopify/hydrogen": {
+      "optional": true
+    }
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Archway-AI/archway-pixel.git",
+    "directory": "packages/pixel"
+  },
+  "bugs": {
+    "url": "https://github.com/Archway-AI/archway-pixel/issues"
+  },
+  "homepage": "https://github.com/Archway-AI/archway-pixel/tree/main/packages/pixel#readme"
+}
