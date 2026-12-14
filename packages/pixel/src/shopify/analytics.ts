@@ -82,8 +82,9 @@ export function createShopifyAnalytics(pixel: Pixel, options: ShopifyAnalyticsOp
     return name && data ? { ...base, name, data, seq: e.sequence, type: "standard" } as ShopifyEvent : { ...base, name: e.event_name, customData: e.properties };
   };
   const route = (subscribers: Map<string, Set<Callback>>) => (e: ArchwayEvent) => {
+    if (!exempt.size && !gated.size) return;
     if (!translated.has(e)) { let t: ShopifyEvent | null = null; try { t = translate(e); } catch { /* an event the translation cannot take (a bad payload) reaches no Shopify subscriber, and nothing else */ } translated.set(e, t); }
-    const event = translated.get(e);
+    const event = subscribers.size ? translated.get(e) : null;
     if (event) dispatch(event, subscribers);
   };
   // The core applies consent: it calls the first listener for every event, and the second only while analytics is allowed (and replays what was held).
@@ -104,7 +105,7 @@ export function createShopifyAnalytics(pixel: Pixel, options: ShopifyAnalyticsOp
       const send = ((n: string, p: Record<string, unknown>, o: { id: string }) => (isEventName(n) ? (pixel.track as (n: string, p: Record<string, unknown>, o: { id: string }) => unknown)(n, p, o) : pixel.custom(n, p, o)));
       const entry = standard ? (REGISTRY[name] as { core: string; toCore(d: unknown, c: object): Record<string, unknown> | null }) : undefined;
       const props = entry ? entry.toCore(data, ctx()) : isRecord(data) ? data : { value: data };
-      own.set(id, standard ? { id, name, data, type: "standard" } as unknown as ShopifyEvent : { id, name, customData: data } as ShopifyEvent);
+      if (exempt.size || gated.size) own.set(id, standard ? { id, name, data, type: "standard" } as unknown as ShopifyEvent : { id, name, customData: data } as ShopifyEvent);
       try {
         if (props) { if (name === "page_viewed") pixel.page(props, { id }); else send(entry?.core ?? name, props, { id }); }
       } catch { /* the core refuses it (a server-only name): the page's subscribers still hear it below */ }

@@ -1,9 +1,10 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { createPixel, staticConsent } from "../src/index.ts";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ALL_CONSENT, createPixel, manualConsent, staticConsent } from "../src/index.ts";
 import type { ArchwayEvent, Pixel } from "../src/index.ts";
 import { Event } from "../src/spec/schema.ts";
 import { createShopifyAnalytics } from "../src/shopify/analytics.ts";
 import type { ShopifyAnalytics } from "../src/shopify/analytics.ts";
+import { REGISTRY } from "../src/shopify/registry.ts";
 import type { ShopifyEvent } from "../src/shopify/types.ts";
 import type { checkout} from "./support/shopify-fixtures.ts";
 import { cart, completed, hat, PII } from "./support/shopify-fixtures.ts";
@@ -185,5 +186,52 @@ describe("events that begin in the core", () => {
     expect(byName).toHaveLength(1);
     expect(byName[0]).toMatchObject({ name: "screen_view", customData: { name: "Inbox", category: "Account" } });
     expect(all.map((e) => e.name)).toContain("screen_view");
+  });
+});
+
+describe("lazy translation when no Shopify subscribers exist", () => {
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it("skips pixelContext() and fromCore() translation when no Shopify subscribers are registered", () => {
+    const fromCoreSpy = vi.spyOn(REGISTRY.product_viewed, "fromCore");
+    const charsetSpy = vi.spyOn(document, "characterSet", "get").mockReturnValue("UTF-8");
+
+    analytics.publish("page_viewed", {});
+    analytics.publish("product_viewed", { productVariant: hat });
+    analytics.publish("cart_viewed", { cart: null }); // non-core fallback also skips pixelContext when 0 subscribers
+    pixel.track("product_viewed", { product: { product_id: "p1", price_minor: 1999 }, currency: "USD" });
+
+    expect(core.map((e) => e.event_name)).toEqual(["page_view", "product_viewed", "product_viewed"]);
+    expect(fromCoreSpy).not.toHaveBeenCalled();
+    expect(charsetSpy).not.toHaveBeenCalled();
+
+    // Once a subscriber registers, translation resumes normally.
+    const got = collect("product_viewed");
+    pixel.track("product_viewed", { product: { product_id: "p2", price_minor: 2499 }, currency: "USD" });
+    expect(got).toHaveLength(1);
+    expect(fromCoreSpy).toHaveBeenCalledTimes(1);
+    expect(charsetSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("still replays held pre-consent events if a gated subscriber registers before consent is granted", () => {
+    const consent = manualConsent();
+    const p = createPixel({ collector: "/c", consent, transport: async () => "ok", newId: uuid, flushMs: 60_000 });
+    const a = createShopifyAnalytics(p);
+    try {
+      const fromCoreSpy = vi.spyOn(REGISTRY.product_viewed, "fromCore");
+      a.publish("product_viewed", { productVariant: hat });
+      expect(fromCoreSpy).not.toHaveBeenCalled();
+
+      const heard: ShopifyEvent[] = [];
+      void a.subscribe("product_viewed", (e) => heard.push(e));
+      consent.set({ decided: true, source: "cmp", categories: ALL_CONSENT });
+
+      expect(heard).toHaveLength(1);
+      expect(heard[0]).toMatchObject({ name: "product_viewed", type: "standard" });
+      expect(fromCoreSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      a.destroy();
+      p.destroy();
+    }
   });
 });
