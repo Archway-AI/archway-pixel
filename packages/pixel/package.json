@@ -1,6 +1,6 @@
 {
   "name": "@archwayai/pixel",
-  "version": "3.1.0",
+  "version": "3.1.1",
   "description": "Archway Pixel: vendor-neutral first-party browser analytics (Archway Event Spec 1) with Shopify Customer Events, Hydrogen, React, and GA4 compatibility layers",
   "keywords": [
     "archway",

@@ -6,6 +6,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [3.1.1] - 2026-12-14 (`@archwayai/pixel`)
+
+### Changed
+- Added a lazy Shopify subscriber translation guard in `@archwayai/pixel/shopify` so storefront events skip unnecessary Shopify payload translation and context serialization when consent is already decided and no Shopify web-pixel subscribers are registered, while preserving pre-consent replay and byte-identical wire output.
+- Added cross-spec conformance coverage against `@archwayai/connections-spec@^0.2.0` (root `devDependencies` only; `@archwayai/pixel` and `@archwayai/cmp` remain zero-runtime-dependency pure TypeScript/ESM packages) and verified `VERSION` stays synced with `package.json`.
+
 ## [3.1.0] - 2026-12-13 (`@archwayai/pixel`)
 
 ### Added
