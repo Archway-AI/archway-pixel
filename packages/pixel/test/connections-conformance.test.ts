@@ -11,6 +11,7 @@ import {
   effectiveScope,
   familyOf,
   isKnownEvent,
+  isUndecidedConsent,
   parseEvent,
   PROTOCOL_VERSION as CONNECTIONS_PROTOCOL_VERSION,
   sanitizeIdentityId,
@@ -329,7 +330,8 @@ describe("commerce money, item normalization, and poison-ID parity", () => {
 });
 
 describe("Shopify engine-encoder conformance", () => {
-  it("produces batches across all 13 standard Shopify events that Connections parses with purchase_<orderId> dedup intact", async () => {
+  it("produces batches across all 13 standard Shopify events that Connections parses with purchase_<orderId> dedup and context.archway attribution intact", async () => {
+    history.replaceState({}, "", "/products/hat?gclid=g_eng&fbclid=fb_eng&utm_source=meta&utm_medium=cpc&utm_campaign=launch");
     const bodies: EngineBody[] = [];
     const engineTransport: Transport = async (_url, body) => {
       bodies.push(JSON.parse(body));
@@ -344,6 +346,7 @@ describe("Shopify engine-encoder conformance", () => {
       consent: staticConsent(true),
     });
     pixels.push(pixel);
+    pixel.identify("usr_eng_42");
     try {
       for (const name of ENGINE_EVENTS) {
         if (name === "checkout_completed") {
@@ -367,10 +370,13 @@ describe("Shopify engine-encoder conformance", () => {
       if (!b.success) continue;
       const batchConsent = consentFromCategories(b.data.consent);
       for (const ev of b.data.events) {
-        const res = parseEvent(ev, { consent: batchConsent, sentAt: b.data.sentAt, origin: "https://shop.example" });
+        const res = parseEvent(ev, { batchConsent, sentAt: b.data.sentAt, origin: "https://shop.example" });
         expect(res.ok, `Shopify engine event ${(ev as { name?: string }).name} failed: ${res.ok ? "" : JSON.stringify(res.issues)}`).toBe(true);
         if (!res.ok) continue;
         parsedNames.push(res.event.event_name);
+        expect(res.event.context.click_ids).toMatchObject({ gclid: "g_eng", fbclid: "fb_eng" });
+        expect(res.event.context.campaign).toMatchObject({ source: "meta", medium: "cpc", name: "launch" });
+        expect(res.event.identity.user_id).toBe("usr_eng_42");
         if (res.event.event_name === "purchase_observed") {
           purchaseEventId = res.event.event_id;
           expect(sourceTrust(res.event.source)).toBe(1);
@@ -382,7 +388,7 @@ describe("Shopify engine-encoder conformance", () => {
     expect(purchaseEventId).toBe("purchase_5551234567");
   });
 
-  it("preserves all 13 standard Shopify events, click IDs, campaign, and consent intact via encode: 'archway'", async () => {
+  it("preserves all 13 standard Shopify events, click IDs, campaign, consent, and purchase_<orderId> dedup via encode: 'archway'", async () => {
     history.replaceState({}, "", "/products/hat?gclid=g_arch&fbclid=fb_arch&utm_source=email&utm_campaign=winter");
     const archwayBatches: ArchwayBatch[] = [];
     const archwayTransport: Transport = async (_url, body) => {
@@ -418,18 +424,142 @@ describe("Shopify engine-encoder conformance", () => {
       if (!b.success) return [];
       const batchConsent = consentFromCategories(b.data.consent);
       return b.data.events.map((ev) => {
-        const res = parseEvent(ev, { consent: batchConsent, sentAt: b.data.sentAt, origin: "https://shop.example" });
+        const res = parseEvent(ev, { batchConsent, sentAt: b.data.sentAt, origin: "https://shop.example" });
         expect(res.ok, `Shopify archway-encoded event failed: ${res.ok ? "" : JSON.stringify(res.issues)}`).toBe(true);
         return res.ok ? res.event : null;
       }).filter((e): e is NonNullable<typeof e> => e !== null);
     });
 
     expect(parsedEvents).toHaveLength(13);
+    let archwayPurchaseEventId: string | undefined;
+    let archwayOrderId: unknown;
     for (const ev of parsedEvents) {
       expect(isKnownEvent(ev.event_name)).toBe(true);
       expect(ev.context.click_ids).toMatchObject({ gclid: "g_arch", fbclid: "fb_arch" });
       expect(ev.context.campaign).toMatchObject({ source: "email", name: "winter" });
       expect(effectiveScope(ev.consent)).toBe("marketing");
+      if (ev.event_name === "purchase_observed") {
+        archwayPurchaseEventId = ev.event_id;
+        archwayOrderId = ev.properties.order_id;
+      }
+    }
+    expect(archwayOrderId).toBe("5551234567");
+    expect(archwayPurchaseEventId).toBe("purchase_5551234567");
+  });
+});
+
+describe("@archwayai/connections-spec 0.2.1 interop contracts", () => {
+  it("gates purchase_<orderId> dedup on identity-linking consent and never leaks order_id when denied", async () => {
+    const p = make();
+    p.track("purchase_observed", {
+      ...SAMPLE_CHECKOUT,
+      conversion_key: "order:gid://shopify/Order/999888777",
+      order_id: "gid://shopify/Order/999888777",
+    });
+    await p.flush();
+
+    const basePurchase = sent[0]!.events[0]!;
+    const rawUuid = basePurchase.event_id;
+
+    // Denied event MUST keep its browser UUID event_id and strip order identifiers under applyConsentGate.
+    const deniedEvent = {
+      ...basePurchase,
+      consent: consentBlock({ decided: true, categories: NO_CONSENT, source: "cmp" }),
+    };
+    const parsedDenied = parseEvent(deniedEvent, { origin: "https://shop.example" });
+    expect(parsedDenied.ok).toBe(true);
+    if (parsedDenied.ok) {
+      expect(parsedDenied.event.event_id).toBe(rawUuid);
+      const gatedDenied = applyConsentGate(parsedDenied.event);
+      expect(gatedDenied.properties).not.toHaveProperty("order_id");
+      expect(gatedDenied.properties).not.toHaveProperty("conversion_key");
+    }
+
+    // Analytics-only consent allows identity linking so purchase_<bareOrderId> dedup still applies.
+    const analyticsEvent = {
+      ...basePurchase,
+      consent: consentBlock({ decided: true, categories: { analytics: true, marketing: false, preferences: true, saleOfData: true }, source: "cmp" }),
+    };
+    const parsedAnalytics = parseEvent(analyticsEvent, { origin: "https://shop.example" });
+    expect(parsedAnalytics.ok).toBe(true);
+    if (parsedAnalytics.ok) {
+      expect(parsedAnalytics.event.event_id).toBe("purchase_999888777");
+      expect(parsedAnalytics.event.properties.order_id).toBe("999888777");
+    }
+  });
+
+  it("promotes held pre-consent Pixel events under a decided batch header while preserving GPC caps and explicit per-event decisions", async () => {
+    const consent = manualConsent({ decided: false, categories: NO_CONSENT, source: "unknown" });
+    const p = make({ consent });
+    p.page({ name: "Landing" });
+    p.track("product_viewed", FAMILY_FIXTURES.product_viewed);
+    expect(sent).toHaveLength(0);
+
+    // Grant full consent: Pixel flushes held events with capture-time `unknown` under a decided `marketing` batch header.
+    consent.set({ decided: true, categories: ALL_CONSENT, source: "cmp", region: "US-TX", policyRevision: "2026-12" });
+    await p.flush();
+
+    expect(sent.length).toBeGreaterThan(0);
+    const batch = sent[0]!;
+    const parsedBatch = BatchBody.safeParse(batch);
+    expect(parsedBatch.success).toBe(true);
+    if (!parsedBatch.success) return;
+
+    const batchConsent = consentFromCategories(parsedBatch.data.consent);
+    expect(effectiveScope(batchConsent)).toBe("marketing");
+
+    const heldEvents = parsedBatch.data.events.filter((ev) => (ev as { type?: string }).type !== "consent");
+    expect(heldEvents).toHaveLength(2);
+    for (const ev of heldEvents) {
+      const evConsent = consentFromCategories((ev as { consent?: unknown }).consent);
+      expect(isUndecidedConsent(evConsent)).toBe(true);
+
+      // Explicit release-time `batchConsent` promotes the undecided placeholder to marketing.
+      const promoted = parseEvent(ev, { batchConsent, sentAt: parsedBatch.data.sentAt, origin: "https://shop.example" });
+      expect(promoted.ok).toBe(true);
+      if (promoted.ok) {
+        expect(effectiveScope(promoted.event.consent)).toBe("marketing");
+      }
+
+      // Fallback source default (`defaults.consent`) MUST NOT override explicit per-event `unknown`.
+      const sourceDefaultOnly = parseEvent(ev, { consent: { scope: "marketing" }, sentAt: parsedBatch.data.sentAt, origin: "https://shop.example" });
+      expect(sourceDefaultOnly.ok).toBe(true);
+      if (sourceDefaultOnly.ok) {
+        expect(effectiveScope(sourceDefaultOnly.event.consent)).toBe("unknown");
+      }
+    }
+
+    // Capture-time `gpc: true` on an undecided held event MUST be preserved onto the promoted consent block (capped at analytics).
+    const gpcHeld = {
+      ...(heldEvents[0] as Record<string, unknown>),
+      consent: consentBlock({ decided: false, categories: NO_CONSENT, source: "unknown", gpc: true }),
+    };
+    expect(isUndecidedConsent(consentFromCategories(gpcHeld.consent))).toBe(true);
+    const promotedGpc = parseEvent(gpcHeld, { batchConsent: { scope: "marketing" }, origin: "https://shop.example" });
+    expect(promotedGpc.ok).toBe(true);
+    if (promotedGpc.ok) {
+      expect(promotedGpc.event.consent.gpc).toBe(true);
+      expect(effectiveScope(promotedGpc.event.consent)).toBe("analytics");
+    }
+
+    // Explicit per-event `denied` or `analytics` decisions MUST NOT be promoted by a marketing batch header.
+    const explicitDenied = {
+      ...(heldEvents[0] as Record<string, unknown>),
+      consent: consentBlock({ decided: true, categories: NO_CONSENT, source: "cmp" }),
+    };
+    const explicitAnalytics = {
+      ...(heldEvents[0] as Record<string, unknown>),
+      consent: consentBlock({ decided: true, categories: { analytics: true, marketing: false, preferences: true, saleOfData: true }, source: "cmp" }),
+    };
+    expect(isUndecidedConsent(consentFromCategories(explicitDenied.consent))).toBe(false);
+    expect(isUndecidedConsent(consentFromCategories(explicitAnalytics.consent))).toBe(false);
+
+    const parsedExplicitDenied = parseEvent(explicitDenied, { batchConsent: { scope: "marketing" }, origin: "https://shop.example" });
+    const parsedExplicitAnalytics = parseEvent(explicitAnalytics, { batchConsent: { scope: "marketing" }, origin: "https://shop.example" });
+    expect(parsedExplicitDenied.ok && parsedExplicitAnalytics.ok).toBe(true);
+    if (parsedExplicitDenied.ok && parsedExplicitAnalytics.ok) {
+      expect(effectiveScope(parsedExplicitDenied.event.consent)).toBe("denied");
+      expect(effectiveScope(parsedExplicitAnalytics.event.consent)).toBe("analytics");
     }
   });
 });
