@@ -28,6 +28,7 @@ import {
   PROTOCOL_VERSION as PIXEL_PROTOCOL_VERSION,
   sanitizeId,
   staticConsent,
+  VERSION,
 } from "../src/index.ts";
 import type { ArchwayBatch, ConsentSnapshot, EventProperties, FamilyEventName, Pixel } from "../src/index.ts";
 import { initShopify } from "../src/shopify/init.ts";
@@ -116,8 +117,9 @@ const FAMILY_FIXTURES: { [K in FamilyEventName]: EventProperties[K] } = {
 
 describe("package boundary: zero-bloat runtime dependencies preserved", () => {
   it("keeps @archwayai/pixel zero-dependency and excludes @archwayai/connections-spec and zod from both published packages", () => {
-    const pixelPkg = JSON.parse(readFileSync(resolve(REPO_ROOT, "packages/pixel/package.json"), "utf8")) as { dependencies?: Record<string, string>; peerDependencies?: Record<string, string> };
+    const pixelPkg = JSON.parse(readFileSync(resolve(REPO_ROOT, "packages/pixel/package.json"), "utf8")) as { version?: string; dependencies?: Record<string, string>; peerDependencies?: Record<string, string> };
     expect(pixelPkg.dependencies ?? {}, "packages/pixel must stay zero-dependency").toEqual({});
+    expect(VERSION, "packages/pixel/src/version.ts must match package.json version").toBe(pixelPkg.version);
 
     for (const pkgPath of ["packages/pixel/package.json", "packages/cmp/package.json"]) {
       const pkg = JSON.parse(readFileSync(resolve(REPO_ROOT, pkgPath), "utf8")) as { dependencies?: Record<string, string>; peerDependencies?: Record<string, string> };
