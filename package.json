@@ -20,6 +20,7 @@
     "check": "pnpm typecheck && pnpm lint && pnpm test && pnpm build && pnpm size && pnpm pack:check && pnpm e2e"
   },
   "devDependencies": {
+    "@archwayai/connections-spec": "^0.2.0",
     "@eslint/js": "^10.0.1",
     "@playwright/test": "^1.65.2",
     "@shopify/hydrogen": "2026.10.4",
