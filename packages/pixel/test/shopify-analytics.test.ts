@@ -213,22 +213,28 @@ describe("lazy translation when no Shopify subscribers exist", () => {
     expect(charsetSpy).toHaveBeenCalledTimes(1);
   });
 
-  it("still replays held pre-consent events if a gated subscriber registers before consent is granted", () => {
+  it("preserves capture-time page context and raw payload when a gated subscriber registers before consent is granted", () => {
     const consent = manualConsent();
     const p = createPixel({ collector: "/c", consent, transport: async () => "ok", newId: uuid, flushMs: 60_000 });
     const a = createShopifyAnalytics(p);
     try {
       const fromCoreSpy = vi.spyOn(REGISTRY.product_viewed, "fromCore");
+      history.replaceState({}, "", "/products/original-hat");
       a.publish("product_viewed", { productVariant: hat });
-      expect(fromCoreSpy).not.toHaveBeenCalled();
+      a.publish("my_app:score", 7);
 
+      // Navigate before late subscriber registers and consent is granted
+      history.replaceState({}, "", "/cart");
       const heard: ShopifyEvent[] = [];
-      void a.subscribe("product_viewed", (e) => heard.push(e));
+      void a.subscribe("all_events", (e) => heard.push(e));
       consent.set({ decided: true, source: "cmp", categories: ALL_CONSENT });
 
-      expect(heard).toHaveLength(1);
-      expect(heard[0]).toMatchObject({ name: "product_viewed", type: "standard" });
-      expect(fromCoreSpy).toHaveBeenCalledTimes(1);
+      expect(heard).toHaveLength(2);
+      expect(heard[0]).toMatchObject({ name: "product_viewed", type: "standard", data: { productVariant: hat } });
+      expect(heard[0]!.context.document.location.pathname).toBe("/products/original-hat");
+      expect(heard[1]).toMatchObject({ name: "my_app:score", customData: 7 });
+      expect(heard[1]!.context.document.location.pathname).toBe("/products/original-hat");
+      expect(fromCoreSpy).not.toHaveBeenCalled();
     } finally {
       a.destroy();
       p.destroy();
