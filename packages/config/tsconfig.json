@@ -1,5 +1,15 @@
 {
   "extends": "../../tsconfig.base.json",
-  "compilerOptions": { "noEmit": true, "rootDir": ".", "types": ["node"] },
+  "compilerOptions": {
+    "noEmit": true,
+    "allowJs": true,
+    "checkJs": false,
+    "types": ["node"],
+    "paths": {
+      "@archwayai/cmp": ["../cmp/src/index.ts"],
+      "@archwayai/pixel": ["../pixel/src/index.ts"],
+      "@archwayai/pixel/shopify": ["../pixel/src/shopify/index.ts"]
+    }
+  },
   "include": ["src", "test"]
 }
