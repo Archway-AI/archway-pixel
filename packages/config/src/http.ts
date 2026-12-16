@@ -9,7 +9,7 @@ import {
   createDefaultPixelConfig,
   diffPixelConfig,
   getPixelConfigJsonSchema,
-  mergeConfigOverlay,
+  mergeRawConfigOverlay,
   revisionForDocument,
   sha256Hex,
   validatePixelConfig,
@@ -22,6 +22,7 @@ import { getPixelMcpManifest } from "./tools-registry.ts";
 export interface PixelConfigStore {
   read(): Promise<PixelConfigDocument>;
   write(doc: PixelConfigDocument): Promise<void>;
+  compareAndSwap?(expectedRevision: string, next: PixelConfigDocument): Promise<boolean>;
 }
 
 export function createInMemoryConfigStore(initial: PixelConfigInput = createDefaultPixelConfig()): PixelConfigStore {
@@ -33,6 +34,11 @@ export function createInMemoryConfigStore(initial: PixelConfigInput = createDefa
     async write(doc) {
       current = canonicalizePixelConfig(doc);
     },
+    async compareAndSwap(expectedRevision, next) {
+      if (revisionForDocument(current) !== expectedRevision) return false;
+      current = canonicalizePixelConfig(next);
+      return true;
+    },
   };
 }
 
@@ -40,18 +46,29 @@ export function createFileConfigStore(
   filePath: string,
   initial: PixelConfigInput = createDefaultPixelConfig(),
 ): PixelConfigStore {
+  const readCurrent = (): PixelConfigDocument => {
+    if (!existsSync(filePath)) return canonicalizePixelConfig(initial);
+    const parsed = JSON.parse(readFileSync(filePath, "utf8")) as PixelConfigInput;
+    return canonicalizePixelConfig(parsed);
+  };
+  const writeAtomic = (doc: PixelConfigDocument): void => {
+    const canonical = canonicalizePixelConfig(doc);
+    mkdirSync(dirname(filePath), { recursive: true });
+    const tmp = `${filePath}.tmp.${process.pid}.${Date.now()}`;
+    writeFileSync(tmp, `${JSON.stringify(canonical, null, 2)}\n`, "utf8");
+    renameSync(tmp, filePath);
+  };
   return {
     async read() {
-      if (!existsSync(filePath)) return canonicalizePixelConfig(initial);
-      const parsed = JSON.parse(readFileSync(filePath, "utf8")) as PixelConfigInput;
-      return canonicalizePixelConfig(parsed);
+      return readCurrent();
     },
     async write(doc) {
-      const canonical = canonicalizePixelConfig(doc);
-      mkdirSync(dirname(filePath), { recursive: true });
-      const tmp = `${filePath}.tmp.${process.pid}.${Date.now()}`;
-      writeFileSync(tmp, `${JSON.stringify(canonical, null, 2)}\n`, "utf8");
-      renameSync(tmp, filePath);
+      writeAtomic(doc);
+    },
+    async compareAndSwap(expectedRevision, next) {
+      if (revisionForDocument(readCurrent()) !== expectedRevision) return false;
+      writeAtomic(next);
+      return true;
     },
   };
 }
@@ -101,6 +118,16 @@ function errorResponse(status: number, code: string, message: string): HttpRespo
 
 export function createPixelConfigHttpHandler(options: { store: PixelConfigStore }) {
   const idempotencyCache = new Map<string, CachedIdempotencyRecord>();
+  let applyTail: Promise<void> = Promise.resolve();
+
+  const runSerialized = <T>(fn: () => Promise<T>): Promise<T> => {
+    const run = applyTail.then(fn, fn);
+    applyTail = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  };
 
   return async function handleRequest(req: HttpRequest): Promise<HttpResponse> {
     const method = req.method.toUpperCase();
@@ -136,7 +163,7 @@ export function createPixelConfigHttpHandler(options: { store: PixelConfigStore 
         if (!baseCheck.valid || !baseCheck.canonical) {
           return jsonResponse(200, { valid: false, issues: baseCheck.issues, warnings: baseCheck.warnings, content_sha256: null });
         }
-        const merged = mergeConfigOverlay(baseCheck.canonical, overlay);
+        const merged = mergeRawConfigOverlay(baseCheck.canonical, overlay);
         const mergedCheck = validatePixelConfig(merged);
         return jsonResponse(200, {
           valid: mergedCheck.valid,
@@ -171,8 +198,8 @@ export function createPixelConfigHttpHandler(options: { store: PixelConfigStore 
           warnings: baseCheck.warnings,
         });
       }
-      const desired = overlay ? mergeConfigOverlay(baseCheck.canonical, overlay) : baseCheck.canonical;
-      const desiredCheck = validatePixelConfig(desired);
+      const desiredCandidate = overlay ? mergeRawConfigOverlay(baseCheck.canonical, overlay) : baseCheck.canonical;
+      const desiredCheck = validatePixelConfig(desiredCandidate);
       if (!desiredCheck.valid || !desiredCheck.canonical) {
         return jsonResponse(400, {
           error: { code: "CONFIG_INVALID", message: "Merged config failed validation" },
@@ -199,67 +226,90 @@ export function createPixelConfigHttpHandler(options: { store: PixelConfigStore 
       const expectedPlanHash = typeof req.body.plan_hash === "string" ? req.body.plan_hash : undefined;
       const idempotencyKey = readHeader(req.headers, "idempotency-key");
 
-      const fingerprint = sha256Hex(
-        canonicalJson({
-          rawDesired,
-          overlay,
-          dryRun,
-          prune,
-          expectedRevision: expectedRevision ?? null,
-          expectedPlanHash: expectedPlanHash ?? null,
-        }),
-      );
-
-      if (!dryRun && idempotencyKey) {
-        const cached = idempotencyCache.get(idempotencyKey);
-        if (cached) {
-          if (cached.fingerprint !== fingerprint) {
-            return errorResponse(409, "IDEMPOTENCY_CONFLICT", "Idempotency-Key was already used with a different request payload");
-          }
-          return jsonResponse(
-            cached.response.status,
-            { ...(cached.response.body as Record<string, unknown>), idempotent_replay: true },
-            cached.response.headers,
-          );
-        }
-      }
-
-      const baseCheck = validatePixelConfig(rawDesired);
-      if (!baseCheck.valid || !baseCheck.canonical) {
-        return jsonResponse(400, {
-          error: { code: "CONFIG_INVALID", message: "Desired config failed validation" },
-          issues: baseCheck.issues,
-          warnings: baseCheck.warnings,
-        });
-      }
-      const desired = overlay ? mergeConfigOverlay(baseCheck.canonical, overlay) : baseCheck.canonical;
-      const current = await options.store.read();
-
-      try {
-        const receipt = applyPixelConfig(current, desired, {
-          dryRun,
-          expectedRevision,
-          expectedPlanHash,
-          prune,
-        });
-        if (!dryRun && receipt.applied) {
-          await options.store.write(receipt.config);
-        }
-        const response = jsonResponse(
-          200,
-          { ...receipt, idempotent_replay: false },
-          { etag: receipt.revision },
+      const executeApply = async (): Promise<HttpResponse> => {
+        const fingerprint = sha256Hex(
+          canonicalJson({
+            rawDesired,
+            overlay,
+            dryRun,
+            prune,
+            expectedRevision: expectedRevision ?? null,
+            expectedPlanHash: expectedPlanHash ?? null,
+          }),
         );
+
         if (!dryRun && idempotencyKey) {
-          idempotencyCache.set(idempotencyKey, { fingerprint, response });
+          const cached = idempotencyCache.get(idempotencyKey);
+          if (cached) {
+            if (cached.fingerprint !== fingerprint) {
+              return errorResponse(409, "IDEMPOTENCY_CONFLICT", "Idempotency-Key was already used with a different request payload");
+            }
+            return jsonResponse(
+              cached.response.status,
+              { ...(cached.response.body as Record<string, unknown>), idempotent_replay: true },
+              cached.response.headers,
+            );
+          }
         }
-        return response;
-      } catch (err) {
-        if (err instanceof ConfigApplyError) {
-          return errorResponse(err.status, err.code, err.message);
+
+        const baseCheck = validatePixelConfig(rawDesired);
+        if (!baseCheck.valid || !baseCheck.canonical) {
+          return jsonResponse(400, {
+            error: { code: "CONFIG_INVALID", message: "Desired config failed validation" },
+            issues: baseCheck.issues,
+            warnings: baseCheck.warnings,
+          });
         }
-        throw err;
-      }
+        const desiredCandidate = overlay ? mergeRawConfigOverlay(baseCheck.canonical, overlay) : baseCheck.canonical;
+        const desiredCheck = validatePixelConfig(desiredCandidate);
+        if (!desiredCheck.valid || !desiredCheck.canonical) {
+          return jsonResponse(400, {
+            error: { code: "CONFIG_INVALID", message: "Merged config failed validation" },
+            issues: desiredCheck.issues,
+            warnings: desiredCheck.warnings,
+          });
+        }
+        const current = await options.store.read();
+
+        try {
+          const receipt = applyPixelConfig(current, desiredCheck.canonical, {
+            dryRun,
+            expectedRevision,
+            expectedPlanHash,
+            prune,
+          });
+          if (!dryRun && receipt.applied) {
+            if (options.store.compareAndSwap) {
+              const swapped = await options.store.compareAndSwap(receipt.previous_revision, receipt.config);
+              if (!swapped) {
+                return errorResponse(
+                  409,
+                  "REVISION_MISMATCH",
+                  "Concurrent modification detected before commit; re-fetch export and recompute diff",
+                );
+              }
+            } else {
+              await options.store.write(receipt.config);
+            }
+          }
+          const response = jsonResponse(
+            200,
+            { ...receipt, idempotent_replay: false },
+            { etag: receipt.revision },
+          );
+          if (!dryRun && idempotencyKey) {
+            idempotencyCache.set(idempotencyKey, { fingerprint, response });
+          }
+          return response;
+        } catch (err) {
+          if (err instanceof ConfigApplyError) {
+            return errorResponse(err.status, err.code, err.message);
+          }
+          throw err;
+        }
+      };
+
+      return dryRun ? executeApply() : runSerialized(executeApply);
     }
 
     return errorResponse(404, "NOT_FOUND", `Route not found: ${method} ${path}`);

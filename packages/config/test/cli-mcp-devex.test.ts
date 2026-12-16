@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSy
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { PIXEL_MCP_TOOLS } from "../src/index.ts";
+import { PIXEL_MCP_TOOLS, sha256Hex } from "../src/index.ts";
 import { runPixelCli } from "../src/cli.ts";
 import {
   auditPixelPermissions,
@@ -100,6 +100,21 @@ describe("DevEx agent pack init, verify, permissions audit, and Shopify importer
     const secretRes = verifyPixelAgentPack(secretManifestDir);
     expect(secretRes.ok).toBe(false);
     expect(secretRes.issues.some((i) => i.code === "RAW_SECRET_FORBIDDEN")).toBe(true);
+
+    const secretEvalMetaDir = join(root, "pack-secret-eval-meta");
+    initPixelAgentPack(secretEvalMetaDir);
+    const evalPath = join(secretEvalMetaDir, "evals/config-pack-evals.json");
+    const evalDoc = JSON.parse(readFileSync(evalPath, "utf8")) as Record<string, unknown>;
+    evalDoc.note = "shpat_1234567890abcdef1234567890";
+    const evalText = `${JSON.stringify(evalDoc, null, 2)}\n`;
+    writeFileSync(evalPath, evalText, "utf8");
+    const evalManifestPath = join(secretEvalMetaDir, "archway.manifest.json");
+    const evalManifest = JSON.parse(readFileSync(evalManifestPath, "utf8")) as { files: Record<string, string> };
+    evalManifest.files["evals/config-pack-evals.json"] = `sha256:${sha256Hex(evalText)}`;
+    writeFileSync(evalManifestPath, `${JSON.stringify(evalManifest, null, 2)}\n`, "utf8");
+    const evalMetaRes = verifyPixelAgentPack(secretEvalMetaDir);
+    expect(evalMetaRes.ok).toBe(false);
+    expect(evalMetaRes.issues.some((i) => i.code === "RAW_SECRET_FORBIDDEN")).toBe(true);
 
     const badFilesManifestDir = join(root, "pack-bad-files");
     initPixelAgentPack(badFilesManifestDir);
@@ -274,7 +289,7 @@ describe("CLI and stdio MCP server", () => {
     expect(verifyPayload.ok).toBe(true);
   });
 
-  it("streams newline-delimited JSON-RPC over stdio and handles parse errors and notifications", async () => {
+  it("streams newline-delimited JSON-RPC over stdio and handles parse errors, invalid requests, and notifications", async () => {
     const input = new PassThrough();
     const output = new PassThrough();
     const chunks: string[] = [];
@@ -283,15 +298,100 @@ describe("CLI and stdio MCP server", () => {
     const done = runStdioMcpServer(input, output);
     input.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`);
     input.write("{not-valid-json\n");
+    input.write("null\n");
+    input.write("{}\n");
     input.write(`${JSON.stringify({ jsonrpc: "2.0", id: 7, method: "ping" })}\n`);
     input.end();
     await done;
 
     const lines = chunks.join("").trim().split("\n").map((line) => JSON.parse(line) as { id: unknown; error?: { code: number }; result?: unknown });
-    expect(lines).toHaveLength(2);
+    expect(lines).toHaveLength(4);
     expect(lines[0]?.error?.code).toBe(-32700);
-    expect(lines[1]?.id).toBe(7);
-    expect(lines[1]?.result).toEqual({});
+    expect(lines[1]?.error?.code).toBe(-32600);
+    expect(lines[2]?.error?.code).toBe(-32600);
+    expect(lines[3]?.id).toBe(7);
+    expect(lines[3]?.result).toEqual({});
+  });
+
+  it("uses ARCHWAY_PIXEL_CONFIG default state, enforces authoritative file reads on apply, and never leaks process.env in MCP compile", async () => {
+    const dir = makeTmpDir();
+    const packDir = join(dir, "pack");
+    initPixelAgentPack(packDir);
+    const stateFile = join(packDir, "config.json");
+
+    process.env.ARCHWAY_TEST_SENSITIVE_SECRET = "super-secret-env-value-do-not-leak";
+    try {
+      const cfg = JSON.parse(readFileSync(stateFile, "utf8")) as {
+        resources: { pixel: { token: { $secretRef: string }; build: string } };
+      };
+      const cfgWithEnvSecret = structuredClone(cfg);
+      cfgWithEnvSecret.resources.pixel.token = { $secretRef: "env:ARCHWAY_TEST_SENSITIVE_SECRET" };
+
+      const compileRes = await handleMcpJsonRpcRequest(
+        {
+          jsonrpc: "2.0",
+          id: 10,
+          method: "tools/call",
+          params: { name: "pixel_config_compile", arguments: { config: cfgWithEnvSecret } },
+        },
+        { defaultConfigPath: stateFile },
+      );
+      const compiledText = ((compileRes?.result as { content: Array<{ text: string }> }).content[0]!).text;
+      expect(compiledText).not.toContain("super-secret-env-value-do-not-leak");
+      expect(JSON.parse(compiledText).unresolvedSecretRefs).toContain("env:ARCHWAY_TEST_SENSITIVE_SECRET");
+
+      const exportRes = await handleMcpJsonRpcRequest(
+        { jsonrpc: "2.0", id: 11, method: "tools/call", params: { name: "pixel_config_export", arguments: {} } },
+        { defaultConfigPath: stateFile },
+      );
+      const exported = JSON.parse(
+        ((exportRes?.result as { content: Array<{ text: string }> }).content[0]!).text,
+      ) as { config: typeof cfg; revision: string };
+      expect(exported.config.resources.pixel.build).toBe("2026.12.16");
+
+      const staleSnapshot = structuredClone(exported.config);
+      const nextDesired = structuredClone(exported.config);
+      nextDesired.resources.pixel.build = "2026.12.18";
+      const diffRes = await handleMcpJsonRpcRequest(
+        {
+          jsonrpc: "2.0",
+          id: 12,
+          method: "tools/call",
+          params: { name: "pixel_config_diff", arguments: { desired: nextDesired } },
+        },
+        { defaultConfigPath: stateFile },
+      );
+      const planHash = (
+        JSON.parse(((diffRes?.result as { content: Array<{ text: string }> }).content[0]!).text) as { plan_hash: string }
+      ).plan_hash;
+
+      const mutatedDisk = structuredClone(exported.config);
+      mutatedDisk.resources.pixel.build = "2026.12.17";
+      writeFileSync(stateFile, `${JSON.stringify(mutatedDisk, null, 2)}\n`, "utf8");
+
+      const staleApply = await handleMcpJsonRpcRequest(
+        {
+          jsonrpc: "2.0",
+          id: 13,
+          method: "tools/call",
+          params: {
+            name: "pixel_config_apply",
+            arguments: {
+              current: staleSnapshot,
+              desired: nextDesired,
+              dry_run: false,
+              confirm: true,
+              plan_hash: planHash,
+            },
+          },
+        },
+        { defaultConfigPath: stateFile },
+      );
+      expect((staleApply?.result as { isError?: boolean }).isError).toBe(true);
+      expect(JSON.parse(readFileSync(stateFile, "utf8")).resources.pixel.build).toBe("2026.12.17");
+    } finally {
+      delete process.env.ARCHWAY_TEST_SENSITIVE_SECRET;
+    }
   });
 
   it("rejects missing CLI flag values and live --confirm without --current", async () => {

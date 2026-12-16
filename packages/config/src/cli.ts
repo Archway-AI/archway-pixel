@@ -9,7 +9,7 @@ import {
   createDefaultPixelConfig,
   diffPixelConfig,
   getPixelConfigJsonSchema,
-  mergeConfigOverlay,
+  mergeRawConfigOverlay,
   revisionForDocument,
   validatePixelConfig,
   type PixelConfigInput,
@@ -127,7 +127,7 @@ function loadDesiredWithOverlay(configPath: string, overlayPath?: string): { ok:
   if (!isPlainObject(overlayRaw)) {
     return { ok: false, res: errOut("INVALID_OVERLAY", "Overlay file must contain a JSON object") };
   }
-  const merged = mergeConfigOverlay(baseCheck.canonical, overlayRaw);
+  const merged = mergeRawConfigOverlay(baseCheck.canonical, overlayRaw);
   const mergedCheck = validatePixelConfig(merged);
   if (!mergedCheck.valid || !mergedCheck.canonical) {
     return { ok: false, res: errOut("CONFIG_INVALID", "Merged overlay config failed validation", mergedCheck.issues) };
@@ -242,7 +242,7 @@ export async function runPixelCli(argv: string[]): Promise<CliResult> {
             return errOut("INVALID_JSON", `Invalid JSON in overlay ${overlayPath}`);
           }
           if (!isPlainObject(ov)) return errOut("INVALID_OVERLAY", "Overlay file must contain a JSON object");
-          const merged = mergeConfigOverlay(base.canonical, ov);
+          const merged = mergeRawConfigOverlay(base.canonical, ov);
           const mergedCheck = validatePixelConfig(merged);
           return jsonOut(mergedCheck.valid ? 0 : 1, {
             valid: mergedCheck.valid,
@@ -310,7 +310,7 @@ export async function runPixelCli(argv: string[]): Promise<CliResult> {
         if (!arg1) return errOut("INVALID_ARGUMENTS", "Usage: archway-pixel config compile <config.json> [--overlay <overlay.json>] [--format json|css]");
         const loaded = loadDesiredWithOverlay(arg1, stringFlag(flags, "overlay"));
         if (!loaded.ok) return loaded.res;
-        const compiled = compileRuntimeConfigs(loaded.doc);
+        const compiled = compileRuntimeConfigs(loaded.doc, { allowProcessEnv: false });
         const format = stringFlag(flags, "format") ?? "json";
         if (format === "css") {
           return { exitCode: 0, stdout: compiled.bannerCss, stderr: "" };

@@ -13,6 +13,7 @@ export {
   diffPixelConfig,
   getPixelConfigJsonSchema,
   mergeConfigOverlay,
+  mergeRawConfigOverlay,
   revisionForDocument,
   sha256Hex,
   validatePixelConfig,

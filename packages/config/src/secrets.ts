@@ -89,6 +89,7 @@ export function scanValueForRawSecrets(
 export function resolveSecretRef(
   ref: SecretRef | null | undefined,
   secrets: Readonly<Record<string, string | undefined>> = {},
+  options: { allowProcessEnv?: boolean } = {},
 ): string | undefined {
   if (!ref) return undefined;
   if (Object.hasOwn(secrets, ref.$secretRef)) {
@@ -97,7 +98,7 @@ export function resolveSecretRef(
   if (ref.$secretRef.startsWith("env:")) {
     const envName = ref.$secretRef.slice(4);
     if (Object.hasOwn(secrets, envName)) return secrets[envName];
-    return process.env[envName];
+    if (options.allowProcessEnv === true) return process.env[envName];
   }
   return undefined;
 }

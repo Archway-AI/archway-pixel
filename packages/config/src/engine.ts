@@ -291,6 +291,8 @@ export type ConfigApplyReceipt = {
 };
 
 export type CompiledRuntimeConfigs = {
+  shopifyEnabled: boolean;
+  cmpEnabled: boolean;
   pixelConfig: {
     collector: string;
     token?: string;
@@ -684,14 +686,29 @@ function deepMergeOverlay(base: unknown, overlay: unknown): unknown {
   return result;
 }
 
-export function mergeConfigOverlay(base: PixelConfigInput, overlay: Record<string, unknown>): PixelConfigDocument {
+export function mergeRawConfigOverlay(
+  base: PixelConfigInput,
+  overlay: Record<string, unknown>,
+): unknown {
   const canonicalBase = canonicalizePixelConfig(base);
-  const merged = deepMergeOverlay(canonicalBase, overlay) as PixelConfigInput;
-  return canonicalizePixelConfig({
-    schema: PIXEL_CONFIG_SCHEMA_ID,
-    schema_version: PIXEL_CONFIG_SCHEMA_VERSION,
-    resources: merged.resources,
-  });
+  const merged = deepMergeOverlay(canonicalBase, overlay);
+  if (isPlainObject(merged)) {
+    delete merged.content_sha256;
+  }
+  return merged;
+}
+
+export function mergeConfigOverlay(base: PixelConfigInput, overlay: Record<string, unknown>): PixelConfigDocument {
+  const merged = mergeRawConfigOverlay(base, overlay);
+  const checked = validatePixelConfig(merged);
+  if (!checked.valid || !checked.canonical) {
+    throw new ConfigApplyError(
+      "CONFIG_INVALID",
+      checked.issues.map((i) => `${i.path}: ${i.message}`).join("; "),
+      400,
+    );
+  }
+  return checked.canonical;
 }
 
 function isSafeEndpointOrPath(value: string, allowLocalHttp: boolean): boolean {
@@ -746,6 +763,165 @@ function isSafeCssValue(value: unknown): boolean {
   return !UNSAFE_CSS_PATTERN.test(value);
 }
 
+const US_SUBDIVISIONS = new Set(
+  (
+    "AK AL AR AZ CA CO CT DC DE FL GA HI IA ID IL IN KS KY LA MA MD ME MI MN MO MS " +
+    "MT NC ND NE NH NJ NM NV NY OH OK OR PA RI SC SD TN TX UT VA VT WA WI WV WY AS GU MP PR UM VI"
+  ).split(" "),
+);
+
+function builtInConsentModelForKey(key: string): ConsentModel {
+  const parts = key.split("-");
+  const country = parts[0] ?? "";
+  const sub = parts[1];
+  if (country === "US") {
+    if (!sub) return "opt-out";
+    return US_SUBDIVISIONS.has(sub) ? "opt-out" : "opt-in";
+  }
+  return "opt-in";
+}
+
+function effectiveModelForRegionKey(
+  key: string,
+  overrides: Readonly<Record<string, RegionOverrideValue>>,
+): ConsentModel {
+  const country = key.split("-")[0] ?? key;
+  const base = builtInConsentModelForKey(key);
+  const candidates = key === country ? [key] : [key, country];
+  for (const candidate of candidates) {
+    if (!Object.hasOwn(overrides, candidate)) continue;
+    const o = overrides[candidate]!;
+    if (o === "opt-in" || o === "opt-out") return o;
+    if (o.model === "opt-in" || o.model === "opt-out") return o.model;
+    return base;
+  }
+  return base;
+}
+
+function checkAllowedKeys(
+  obj: Record<string, unknown>,
+  allowed: ReadonlySet<string>,
+  basePath: string,
+  issues: ConfigValidationIssue[],
+): void {
+  for (const key of Object.keys(obj)) {
+    if (!allowed.has(key)) {
+      issues.push({
+        path: basePath ? `${basePath}.${key}` : key,
+        code: "UNKNOWN_PROPERTY",
+        message: `Unknown property "${key}" is not allowed at ${basePath || "$"}`,
+      });
+    }
+  }
+}
+
+function checkOptionalBoolean(
+  obj: Record<string, unknown>,
+  key: string,
+  path: string,
+  issues: ConfigValidationIssue[],
+): void {
+  if (obj[key] !== undefined && typeof obj[key] !== "boolean") {
+    issues.push({ path, code: "INVALID_TYPE", message: `${path} must be a boolean` });
+  }
+}
+
+function checkOptionalNonEmptyString(
+  obj: Record<string, unknown>,
+  key: string,
+  path: string,
+  maxLen: number,
+  issues: ConfigValidationIssue[],
+): void {
+  const val = obj[key];
+  if (val !== undefined && (typeof val !== "string" || val.trim().length === 0 || val.length > maxLen)) {
+    issues.push({ path, code: "INVALID_TYPE", message: `${path} must be a non-empty string up to ${maxLen} characters` });
+  }
+}
+
+function checkOptionalNullableString(
+  obj: Record<string, unknown>,
+  key: string,
+  path: string,
+  issues: ConfigValidationIssue[],
+): void {
+  const val = obj[key];
+  if (val !== undefined && val !== null && typeof val !== "string") {
+    issues.push({ path, code: "INVALID_TYPE", message: `${path} must be a string or null` });
+  }
+}
+
+function validateBannerTextObject(
+  text: unknown,
+  basePath: string,
+  issues: ConfigValidationIssue[],
+): void {
+  if (!isPlainObject(text)) {
+    issues.push({ path: basePath, code: "INVALID_BANNER_TEXT", message: `${basePath} must be an object` });
+    return;
+  }
+  const stringFields = new Set([
+    "title",
+    "description",
+    "acceptAll",
+    "rejectAll",
+    "managePreferences",
+    "preferencesTitle",
+    "preferencesDescription",
+    "save",
+    "withdraw",
+    "back",
+    "reopenOptIn",
+    "reopenOptOut",
+    "gpcNotice",
+    "saved",
+    "withdrawn",
+    "opened",
+  ]);
+  for (const [k, v] of Object.entries(text)) {
+    const p = `${basePath}.${k}`;
+    if (stringFields.has(k)) {
+      if (v !== undefined && typeof v !== "string") {
+        issues.push({ path: p, code: "INVALID_TYPE", message: `${p} must be a string` });
+      }
+    } else if (k === "necessary") {
+      if (!isPlainObject(v)) {
+        issues.push({ path: p, code: "INVALID_TYPE", message: `${p} must be an object` });
+      } else {
+        checkAllowedKeys(v, new Set(["label", "description"]), p, issues);
+        if (v.label !== undefined && typeof v.label !== "string") {
+          issues.push({ path: `${p}.label`, code: "INVALID_TYPE", message: `${p}.label must be a string` });
+        }
+        if (v.description !== undefined && typeof v.description !== "string") {
+          issues.push({ path: `${p}.description`, code: "INVALID_TYPE", message: `${p}.description must be a string` });
+        }
+      }
+    } else if (k === "categories") {
+      if (!isPlainObject(v)) {
+        issues.push({ path: p, code: "INVALID_TYPE", message: `${p} must be an object` });
+      } else {
+        checkAllowedKeys(v, new Set(["analytics", "marketing", "preferences", "saleOfData"]), p, issues);
+        for (const [cat, catVal] of Object.entries(v)) {
+          const cp = `${p}.${cat}`;
+          if (!isPlainObject(catVal)) {
+            issues.push({ path: cp, code: "INVALID_TYPE", message: `${cp} must be an object` });
+          } else {
+            checkAllowedKeys(catVal, new Set(["label", "description"]), cp, issues);
+            if (catVal.label !== undefined && typeof catVal.label !== "string") {
+              issues.push({ path: `${cp}.label`, code: "INVALID_TYPE", message: `${cp}.label must be a string` });
+            }
+            if (catVal.description !== undefined && typeof catVal.description !== "string") {
+              issues.push({ path: `${cp}.description`, code: "INVALID_TYPE", message: `${cp}.description must be a string` });
+            }
+          }
+        }
+      }
+    } else {
+      issues.push({ path: p, code: "UNKNOWN_PROPERTY", message: `Unknown property "${k}" in ${basePath}` });
+    }
+  }
+}
+
 export function validatePixelConfig(input: unknown): ConfigValidationResult {
   const issues: ConfigValidationIssue[] = [];
   const warnings: ConfigValidationIssue[] = [];
@@ -764,6 +940,16 @@ export function validatePixelConfig(input: unknown): ConfigValidationResult {
       path: finding.path,
       code: "RAW_SECRET_FORBIDDEN",
       message: `Raw secret material (${finding.rule}) is forbidden in config JSON; use { "$secretRef": "..." }`,
+    });
+  }
+
+  checkAllowedKeys(input, new Set(["schema", "schema_version", "content_sha256", "resources"]), "", issues);
+
+  if (input.content_sha256 !== undefined && (typeof input.content_sha256 !== "string" || !/^[0-9a-f]{64}$/.test(input.content_sha256))) {
+    issues.push({
+      path: "content_sha256",
+      code: "INVALID_CONTENT_HASH",
+      message: "content_sha256 must be a 64-character lowercase hex SHA-256 string",
     });
   }
 
@@ -792,6 +978,8 @@ export function validatePixelConfig(input: unknown): ConfigValidationResult {
     return { valid: false, issues, warnings, canonical: null };
   }
 
+  checkAllowedKeys(input.resources, new Set(["pixel", "cmp"]), "resources", issues);
+
   const rawPixel = input.resources.pixel;
   const rawCmp = input.resources.cmp;
   if (!isPlainObject(rawPixel)) {
@@ -804,20 +992,36 @@ export function validatePixelConfig(input: unknown): ConfigValidationResult {
     return { valid: false, issues, warnings, canonical: null };
   }
 
+  checkAllowedKeys(
+    rawPixel,
+    new Set([
+      "collector",
+      "token",
+      "tenantId",
+      "environment",
+      "debug",
+      "build",
+      "batchSize",
+      "flushMs",
+      "maxQueue",
+      "sessionMs",
+      "cookieDomain",
+      "shopify",
+      "ga4",
+      "hydrogen",
+      "inApp",
+      "inbox",
+      "customPixels",
+    ]),
+    "resources.pixel",
+    issues,
+  );
+
+  checkOptionalNonEmptyString(rawPixel, "tenantId", "resources.pixel.tenantId", 128, issues);
+  checkOptionalNonEmptyString(rawPixel, "build", "resources.pixel.build", 128, issues);
+  checkOptionalBoolean(rawPixel, "debug", "resources.pixel.debug", issues);
+
   validateSecretRefField(rawPixel.token, "resources.pixel.token", issues);
-  if (isPlainObject(rawPixel.inApp)) {
-    validateSecretRefField(rawPixel.inApp.customerToken, "resources.pixel.inApp.customerToken", issues);
-  }
-  if (isPlainObject(rawPixel.inbox)) {
-    validateSecretRefField(rawPixel.inbox.customerToken, "resources.pixel.inbox.customerToken", issues);
-  }
-  if (isPlainObject(rawCmp.shopify) && isPlainObject(rawCmp.shopify.headless)) {
-    validateSecretRefField(
-      rawCmp.shopify.headless.storefrontAccessToken,
-      "resources.cmp.shopify.headless.storefrontAccessToken",
-      issues,
-    );
-  }
 
   const env = rawPixel.environment ?? "production";
   if (env !== "test" && env !== "preview" && env !== "production") {
@@ -847,7 +1051,15 @@ export function validatePixelConfig(input: unknown): ConfigValidationResult {
     }
   }
 
+  if (rawPixel.shopify !== undefined && !isPlainObject(rawPixel.shopify)) {
+    issues.push({ path: "resources.pixel.shopify", code: "INVALID_TYPE", message: "resources.pixel.shopify must be an object" });
+  }
   const rawShopify = isPlainObject(rawPixel.shopify) ? rawPixel.shopify : {};
+  if (isPlainObject(rawPixel.shopify)) {
+    checkAllowedKeys(rawShopify, new Set(["enabled", "encode", "currency", "publishStandard"]), "resources.pixel.shopify", issues);
+    checkOptionalBoolean(rawShopify, "enabled", "resources.pixel.shopify.enabled", issues);
+    checkOptionalBoolean(rawShopify, "publishStandard", "resources.pixel.shopify.publishStandard", issues);
+  }
   const shopifyEnabled = rawShopify.enabled !== false;
   const shopifyEncode = rawShopify.encode ?? "engine";
   if (shopifyEncode !== "engine" && shopifyEncode !== "archway") {
@@ -903,50 +1115,92 @@ export function validatePixelConfig(input: unknown): ConfigValidationResult {
     });
   }
 
-  if (isPlainObject(rawPixel.hydrogen)) {
-    const buf = rawPixel.hydrogen.bufferSize ?? 500;
-    if (typeof buf !== "number" || !Number.isInteger(buf) || buf < 10 || buf > 5000) {
-      issues.push({
-        path: "resources.pixel.hydrogen.bufferSize",
-        code: "INVALID_BUFFER_SIZE",
-        message: "hydrogen.bufferSize must be an integer between 10 and 5000",
-      });
+  if (rawPixel.ga4 !== undefined) {
+    if (!isPlainObject(rawPixel.ga4)) {
+      issues.push({ path: "resources.pixel.ga4", code: "INVALID_TYPE", message: "resources.pixel.ga4 must be an object" });
+    } else {
+      checkAllowedKeys(rawPixel.ga4, new Set(["outboundDataLayer", "inboundDataLayerSource"]), "resources.pixel.ga4", issues);
+      checkOptionalBoolean(rawPixel.ga4, "outboundDataLayer", "resources.pixel.ga4.outboundDataLayer", issues);
+      checkOptionalBoolean(rawPixel.ga4, "inboundDataLayerSource", "resources.pixel.ga4.inboundDataLayerSource", issues);
     }
-    if (rawPixel.hydrogen.shop !== undefined && rawPixel.hydrogen.shop !== null) {
-      const s = rawPixel.hydrogen.shop;
-      if (!isPlainObject(s) || (s.channel !== "hydrogen" && s.channel !== "headless") || typeof s.shopId !== "string" || !s.shopId.trim()) {
+  }
+
+  if (rawPixel.hydrogen !== undefined) {
+    if (!isPlainObject(rawPixel.hydrogen)) {
+      issues.push({ path: "resources.pixel.hydrogen", code: "INVALID_TYPE", message: "resources.pixel.hydrogen must be an object" });
+    } else {
+      checkAllowedKeys(rawPixel.hydrogen, new Set(["installAnalyticsBus", "bufferSize", "shop"]), "resources.pixel.hydrogen", issues);
+      checkOptionalBoolean(rawPixel.hydrogen, "installAnalyticsBus", "resources.pixel.hydrogen.installAnalyticsBus", issues);
+      const buf = rawPixel.hydrogen.bufferSize ?? 500;
+      if (typeof buf !== "number" || !Number.isInteger(buf) || buf < 10 || buf > 5000) {
         issues.push({
-          path: "resources.pixel.hydrogen.shop",
-          code: "INVALID_HYDROGEN_SHOP",
-          message: 'hydrogen.shop must have channel ("hydrogen" | "headless") and non-empty shopId',
+          path: "resources.pixel.hydrogen.bufferSize",
+          code: "INVALID_BUFFER_SIZE",
+          message: "hydrogen.bufferSize must be an integer between 10 and 5000",
         });
-      } else if (s.channel === "hydrogen" && (typeof s.storefrontId !== "string" || !s.storefrontId.trim())) {
-        issues.push({
-          path: "resources.pixel.hydrogen.shop.storefrontId",
-          code: "INVALID_HYDROGEN_STOREFRONT_ID",
-          message: 'hydrogen.shop.storefrontId is required when channel is "hydrogen"',
-        });
+      }
+      if (rawPixel.hydrogen.shop !== undefined && rawPixel.hydrogen.shop !== null) {
+        const s = rawPixel.hydrogen.shop;
+        if (!isPlainObject(s) || (s.channel !== "hydrogen" && s.channel !== "headless") || typeof s.shopId !== "string" || !s.shopId.trim()) {
+          issues.push({
+            path: "resources.pixel.hydrogen.shop",
+            code: "INVALID_HYDROGEN_SHOP",
+            message: 'hydrogen.shop must have channel ("hydrogen" | "headless") and non-empty shopId',
+          });
+        } else if (s.channel === "hydrogen") {
+          checkAllowedKeys(s, new Set(["channel", "shopId", "storefrontId"]), "resources.pixel.hydrogen.shop", issues);
+          if (typeof s.storefrontId !== "string" || !s.storefrontId.trim()) {
+            issues.push({
+              path: "resources.pixel.hydrogen.shop.storefrontId",
+              code: "INVALID_HYDROGEN_STOREFRONT_ID",
+              message: 'hydrogen.shop.storefrontId is required when channel is "hydrogen"',
+            });
+          }
+        } else {
+          checkAllowedKeys(s, new Set(["channel", "shopId"]), "resources.pixel.hydrogen.shop", issues);
+        }
       }
     }
   }
 
-  if (isPlainObject(rawPixel.inApp) && rawPixel.inApp.enabled === true) {
-    if (typeof rawPixel.inApp.endpoint !== "string" || !isSafeEndpointOrPath(rawPixel.inApp.endpoint, allowLocalHttp)) {
-      issues.push({
-        path: "resources.pixel.inApp.endpoint",
-        code: "INVALID_INAPP_ENDPOINT",
-        message: "inApp.endpoint must be a safe path or https:// URL when inApp.enabled is true",
-      });
+  if (rawPixel.inApp !== undefined) {
+    if (!isPlainObject(rawPixel.inApp)) {
+      issues.push({ path: "resources.pixel.inApp", code: "INVALID_TYPE", message: "resources.pixel.inApp must be an object" });
+    } else {
+      checkAllowedKeys(rawPixel.inApp, new Set(["enabled", "endpoint", "customerToken"]), "resources.pixel.inApp", issues);
+      checkOptionalBoolean(rawPixel.inApp, "enabled", "resources.pixel.inApp.enabled", issues);
+      checkOptionalNullableString(rawPixel.inApp, "endpoint", "resources.pixel.inApp.endpoint", issues);
+      validateSecretRefField(rawPixel.inApp.customerToken, "resources.pixel.inApp.customerToken", issues);
+      if (rawPixel.inApp.enabled === true) {
+        if (typeof rawPixel.inApp.endpoint !== "string" || !isSafeEndpointOrPath(rawPixel.inApp.endpoint, allowLocalHttp)) {
+          issues.push({
+            path: "resources.pixel.inApp.endpoint",
+            code: "INVALID_INAPP_ENDPOINT",
+            message: "inApp.endpoint must be a safe path or https:// URL when inApp.enabled is true",
+          });
+        }
+      }
     }
   }
 
-  if (isPlainObject(rawPixel.inbox) && rawPixel.inbox.enabled === true) {
-    if (typeof rawPixel.inbox.baseUrl !== "string" || !isSafeEndpointOrPath(rawPixel.inbox.baseUrl, allowLocalHttp)) {
-      issues.push({
-        path: "resources.pixel.inbox.baseUrl",
-        code: "INVALID_INBOX_BASE_URL",
-        message: "inbox.baseUrl must be a safe path or https:// URL when inbox.enabled is true",
-      });
+  if (rawPixel.inbox !== undefined) {
+    if (!isPlainObject(rawPixel.inbox)) {
+      issues.push({ path: "resources.pixel.inbox", code: "INVALID_TYPE", message: "resources.pixel.inbox must be an object" });
+    } else {
+      checkAllowedKeys(rawPixel.inbox, new Set(["enabled", "baseUrl", "feedId", "customerToken"]), "resources.pixel.inbox", issues);
+      checkOptionalBoolean(rawPixel.inbox, "enabled", "resources.pixel.inbox.enabled", issues);
+      checkOptionalNullableString(rawPixel.inbox, "baseUrl", "resources.pixel.inbox.baseUrl", issues);
+      checkOptionalNonEmptyString(rawPixel.inbox, "feedId", "resources.pixel.inbox.feedId", 64, issues);
+      validateSecretRefField(rawPixel.inbox.customerToken, "resources.pixel.inbox.customerToken", issues);
+      if (rawPixel.inbox.enabled === true) {
+        if (typeof rawPixel.inbox.baseUrl !== "string" || !isSafeEndpointOrPath(rawPixel.inbox.baseUrl, allowLocalHttp)) {
+          issues.push({
+            path: "resources.pixel.inbox.baseUrl",
+            code: "INVALID_INBOX_BASE_URL",
+            message: "inbox.baseUrl must be a safe path or https:// URL when inbox.enabled is true",
+          });
+        }
+      }
     }
   }
 
@@ -966,6 +1220,7 @@ export function validatePixelConfig(input: unknown): ConfigValidationResult {
           issues.push({ path: p, code: "INVALID_CUSTOM_PIXEL", message: "custom pixel entry must be an object" });
           continue;
         }
+        checkAllowedKeys(entry, new Set(["key", "name", "enabled", "permissions"]), p, issues);
         if (typeof entry.key !== "string" || !RESOURCE_KEY_PATTERN.test(entry.key)) {
           issues.push({ path: `${p}.key`, code: "INVALID_RESOURCE_KEY", message: "custom pixel key must match ^[a-z0-9][a-z0-9_-]{0,63}$" });
         } else if (seenKeys.has(entry.key)) {
@@ -973,8 +1228,8 @@ export function validatePixelConfig(input: unknown): ConfigValidationResult {
         } else {
           seenKeys.add(entry.key);
         }
-        if (typeof entry.name !== "string" || entry.name.trim().length === 0) {
-          issues.push({ path: `${p}.name`, code: "INVALID_CUSTOM_PIXEL_NAME", message: "custom pixel name is required" });
+        if (typeof entry.name !== "string" || entry.name.trim().length === 0 || entry.name.length > 128) {
+          issues.push({ path: `${p}.name`, code: "INVALID_CUSTOM_PIXEL_NAME", message: "custom pixel name is required (1..128 chars)" });
         }
         if (typeof entry.enabled !== "boolean") {
           issues.push({ path: `${p}.enabled`, code: "INVALID_CUSTOM_PIXEL_ENABLED", message: "custom pixel enabled must be boolean" });
@@ -982,6 +1237,16 @@ export function validatePixelConfig(input: unknown): ConfigValidationResult {
         if (!isPlainObject(entry.permissions)) {
           issues.push({ path: `${p}.permissions`, code: "INVALID_CUSTOM_PIXEL_PERMISSIONS", message: "permissions must be an object" });
         } else {
+          checkAllowedKeys(entry.permissions, new Set(["analytics", "marketing", "preferences", "saleOfData"]), `${p}.permissions`, issues);
+          for (const boolKey of ["analytics", "marketing", "preferences"] as const) {
+            if (typeof entry.permissions[boolKey] !== "boolean") {
+              issues.push({
+                path: `${p}.permissions.${boolKey}`,
+                code: "INVALID_TYPE",
+                message: `${p}.permissions.${boolKey} must be a boolean`,
+              });
+            }
+          }
           const sale = entry.permissions.saleOfData;
           if (sale !== "enabled" && sale !== "disabled" && sale !== "ldu") {
             issues.push({
@@ -994,6 +1259,29 @@ export function validatePixelConfig(input: unknown): ConfigValidationResult {
       }
     }
   }
+
+  checkAllowedKeys(
+    rawCmp,
+    new Set([
+      "enabled",
+      "policyRevision",
+      "shop",
+      "tenant",
+      "defaultRegion",
+      "regionOverrides",
+      "shopify",
+      "google",
+      "cookie",
+      "publish",
+      "recordConsent",
+      "banner",
+    ]),
+    "resources.cmp",
+    issues,
+  );
+  checkOptionalBoolean(rawCmp, "enabled", "resources.cmp.enabled", issues);
+  checkOptionalNullableString(rawCmp, "shop", "resources.cmp.shop", issues);
+  checkOptionalNullableString(rawCmp, "tenant", "resources.cmp.tenant", issues);
 
   if (typeof rawCmp.policyRevision !== "string" || rawCmp.policyRevision.trim().length === 0 || rawCmp.policyRevision.length > 64) {
     issues.push({
@@ -1037,136 +1325,258 @@ export function validatePixelConfig(input: unknown): ConfigValidationResult {
               code: "INVALID_REGION_OVERRIDE",
               message: 'region override must be "opt-in", "opt-out", or an override object',
             });
-          } else if (val.model !== undefined && val.model !== "opt-in" && val.model !== "opt-out") {
-            issues.push({
-              path: `${p}.model`,
-              code: "INVALID_CONSENT_MODEL",
-              message: 'region override model must be "opt-in" or "opt-out"',
-            });
+          } else {
+            checkAllowedKeys(val, new Set(["id", "model", "locale", "defaults"]), p, issues);
+            checkOptionalNonEmptyString(val, "id", `${p}.id`, 64, issues);
+            if (val.locale !== undefined && (typeof val.locale !== "string" || val.locale.length < 2 || val.locale.length > 16)) {
+              issues.push({ path: `${p}.locale`, code: "INVALID_TYPE", message: `${p}.locale must be a string (2..16 chars)` });
+            }
+            if (val.model !== undefined && val.model !== "opt-in" && val.model !== "opt-out") {
+              issues.push({
+                path: `${p}.model`,
+                code: "INVALID_CONSENT_MODEL",
+                message: 'region override model must be "opt-in" or "opt-out"',
+              });
+            }
+            if (val.defaults !== undefined) {
+              if (!isPlainObject(val.defaults)) {
+                issues.push({ path: `${p}.defaults`, code: "INVALID_TYPE", message: `${p}.defaults must be an object` });
+              } else {
+                checkAllowedKeys(
+                  val.defaults,
+                  new Set(["analytics", "marketing", "preferences", "saleOfData"]),
+                  `${p}.defaults`,
+                  issues,
+                );
+                for (const catKey of ["analytics", "marketing", "preferences", "saleOfData"] as const) {
+                  checkOptionalBoolean(val.defaults, catKey, `${p}.defaults.${catKey}`, issues);
+                }
+              }
+            }
           }
         }
       }
     }
   }
 
-  if (isPlainObject(rawCmp.shopify)) {
-    const mode = rawCmp.shopify.mode ?? "wrap";
-    if (mode !== "wrap" && mode !== "replace") {
-      issues.push({
-        path: "resources.cmp.shopify.mode",
-        code: "INVALID_SHOPIFY_MODE",
-        message: 'cmp.shopify.mode must be "wrap" or "replace"',
-      });
-    }
-  }
-
-  if (isPlainObject(rawCmp.google)) {
-    const wait = rawCmp.google.waitForUpdate ?? 500;
-    if (typeof wait !== "number" || !Number.isInteger(wait) || wait < 50 || wait > 10_000) {
-      issues.push({
-        path: "resources.cmp.google.waitForUpdate",
-        code: "INVALID_WAIT_FOR_UPDATE",
-        message: "cmp.google.waitForUpdate must be an integer between 50 and 10000",
-      });
-    }
-  }
-
-  if (isPlainObject(rawCmp.cookie)) {
-    const name = rawCmp.cookie.name ?? "_archway_consent";
-    if (typeof name !== "string" || !COOKIE_NAME_PATTERN.test(name)) {
-      issues.push({
-        path: "resources.cmp.cookie.name",
-        code: "INVALID_COOKIE_NAME",
-        message: "cmp.cookie.name must contain only letters, digits, _, ., or -",
-      });
-    }
-    if (rawCmp.cookie.domain !== undefined && rawCmp.cookie.domain !== null) {
-      if (typeof rawCmp.cookie.domain !== "string" || !COOKIE_DOMAIN_PATTERN.test(rawCmp.cookie.domain)) {
+  if (rawCmp.shopify !== undefined) {
+    if (!isPlainObject(rawCmp.shopify)) {
+      issues.push({ path: "resources.cmp.shopify", code: "INVALID_TYPE", message: "resources.cmp.shopify must be an object" });
+    } else {
+      checkAllowedKeys(rawCmp.shopify, new Set(["install", "mode", "forward", "headless"]), "resources.cmp.shopify", issues);
+      checkOptionalBoolean(rawCmp.shopify, "install", "resources.cmp.shopify.install", issues);
+      checkOptionalBoolean(rawCmp.shopify, "forward", "resources.cmp.shopify.forward", issues);
+      const mode = rawCmp.shopify.mode ?? "wrap";
+      if (mode !== "wrap" && mode !== "replace") {
         issues.push({
-          path: "resources.cmp.cookie.domain",
-          code: "INVALID_COOKIE_DOMAIN",
-          message: "cmp.cookie.domain must be a valid domain such as .example.com",
+          path: "resources.cmp.shopify.mode",
+          code: "INVALID_SHOPIFY_MODE",
+          message: 'cmp.shopify.mode must be "wrap" or "replace"',
+        });
+      }
+      if (rawCmp.shopify.headless !== undefined && rawCmp.shopify.headless !== null) {
+        if (!isPlainObject(rawCmp.shopify.headless)) {
+          issues.push({
+            path: "resources.cmp.shopify.headless",
+            code: "INVALID_TYPE",
+            message: "resources.cmp.shopify.headless must be an object or null",
+          });
+        } else {
+          checkAllowedKeys(
+            rawCmp.shopify.headless,
+            new Set(["headlessStorefront", "checkoutRootDomain", "storefrontRootDomain", "storefrontAccessToken"]),
+            "resources.cmp.shopify.headless",
+            issues,
+          );
+          checkOptionalBoolean(
+            rawCmp.shopify.headless,
+            "headlessStorefront",
+            "resources.cmp.shopify.headless.headlessStorefront",
+            issues,
+          );
+          checkOptionalNullableString(
+            rawCmp.shopify.headless,
+            "checkoutRootDomain",
+            "resources.cmp.shopify.headless.checkoutRootDomain",
+            issues,
+          );
+          checkOptionalNullableString(
+            rawCmp.shopify.headless,
+            "storefrontRootDomain",
+            "resources.cmp.shopify.headless.storefrontRootDomain",
+            issues,
+          );
+          validateSecretRefField(
+            rawCmp.shopify.headless.storefrontAccessToken,
+            "resources.cmp.shopify.headless.storefrontAccessToken",
+            issues,
+          );
+        }
+      }
+    }
+  }
+
+  if (rawCmp.google !== undefined) {
+    if (!isPlainObject(rawCmp.google)) {
+      issues.push({ path: "resources.cmp.google", code: "INVALID_TYPE", message: "resources.cmp.google must be an object" });
+    } else {
+      checkAllowedKeys(rawCmp.google, new Set(["enabled", "waitForUpdate"]), "resources.cmp.google", issues);
+      checkOptionalBoolean(rawCmp.google, "enabled", "resources.cmp.google.enabled", issues);
+      const wait = rawCmp.google.waitForUpdate ?? 500;
+      if (typeof wait !== "number" || !Number.isInteger(wait) || wait < 50 || wait > 10_000) {
+        issues.push({
+          path: "resources.cmp.google.waitForUpdate",
+          code: "INVALID_WAIT_FOR_UPDATE",
+          message: "cmp.google.waitForUpdate must be an integer between 50 and 10000",
         });
       }
     }
-    const days = rawCmp.cookie.maxAgeDays ?? 180;
-    if (typeof days !== "number" || !Number.isInteger(days) || days < 1 || days > 395) {
-      issues.push({
-        path: "resources.cmp.cookie.maxAgeDays",
-        code: "INVALID_COOKIE_MAX_AGE",
-        message: "cmp.cookie.maxAgeDays must be an integer between 1 and 395",
-      });
-    }
   }
 
-  if (isPlainObject(rawCmp.publish)) {
-    if (rawCmp.publish.tcf === true) {
-      warnings.push({
-        path: "resources.cmp.publish.tcf",
-        code: "HOST_INSTALLER_REQUIRED",
-        message: "publish.tcf is enabled; host must supply an IAB-enrolled tcfInstaller at runtime",
-      });
-    }
-    if (rawCmp.publish.gpp === true) {
-      warnings.push({
-        path: "resources.cmp.publish.gpp",
-        code: "HOST_INSTALLER_REQUIRED",
-        message: "publish.gpp is enabled; host must supply a gpp installer at runtime",
-      });
-    }
-  }
-
-  if (isPlainObject(rawCmp.recordConsent) && rawCmp.recordConsent.enabled === true) {
-    if (
-      typeof rawCmp.recordConsent.endpoint !== "string" ||
-      !isSafeEndpointOrPath(rawCmp.recordConsent.endpoint, allowLocalHttp)
-    ) {
-      issues.push({
-        path: "resources.cmp.recordConsent.endpoint",
-        code: "INVALID_CONSENT_ENDPOINT",
-        message: "recordConsent.endpoint must be a safe path or https:// URL when recordConsent.enabled is true",
-      });
-    }
-  }
-
-  if (isPlainObject(rawCmp.banner)) {
-    if (Array.isArray(rawCmp.banner.links)) {
-      for (let i = 0; i < rawCmp.banner.links.length; i++) {
-        const link = rawCmp.banner.links[i];
-        const p = `resources.cmp.banner.links[${i}]`;
-        if (!isPlainObject(link) || typeof link.label !== "string" || typeof link.href !== "string") {
-          issues.push({ path: p, code: "INVALID_BANNER_LINK", message: "banner link must have string label and href" });
-          continue;
-        }
-        if (!isSafeLinkHref(link.href)) {
+  if (rawCmp.cookie !== undefined) {
+    if (!isPlainObject(rawCmp.cookie)) {
+      issues.push({ path: "resources.cmp.cookie", code: "INVALID_TYPE", message: "resources.cmp.cookie must be an object" });
+    } else {
+      checkAllowedKeys(rawCmp.cookie, new Set(["name", "domain", "maxAgeDays"]), "resources.cmp.cookie", issues);
+      const name = rawCmp.cookie.name ?? "_archway_consent";
+      if (typeof name !== "string" || !COOKIE_NAME_PATTERN.test(name)) {
+        issues.push({
+          path: "resources.cmp.cookie.name",
+          code: "INVALID_COOKIE_NAME",
+          message: "cmp.cookie.name must contain only letters, digits, _, ., or -",
+        });
+      }
+      if (rawCmp.cookie.domain !== undefined && rawCmp.cookie.domain !== null) {
+        if (typeof rawCmp.cookie.domain !== "string" || !COOKIE_DOMAIN_PATTERN.test(rawCmp.cookie.domain)) {
           issues.push({
-            path: `${p}.href`,
-            code: "UNSAFE_URL_SCHEME",
-            message: `banner link href "${link.href}" must be a relative path (/...) or https:// URL`,
+            path: "resources.cmp.cookie.domain",
+            code: "INVALID_COOKIE_DOMAIN",
+            message: "cmp.cookie.domain must be a valid domain such as .example.com",
+          });
+        }
+      }
+      const days = rawCmp.cookie.maxAgeDays ?? 180;
+      if (typeof days !== "number" || !Number.isInteger(days) || days < 1 || days > 395) {
+        issues.push({
+          path: "resources.cmp.cookie.maxAgeDays",
+          code: "INVALID_COOKIE_MAX_AGE",
+          message: "cmp.cookie.maxAgeDays must be an integer between 1 and 395",
+        });
+      }
+    }
+  }
+
+  if (rawCmp.publish !== undefined) {
+    if (!isPlainObject(rawCmp.publish)) {
+      issues.push({ path: "resources.cmp.publish", code: "INVALID_TYPE", message: "resources.cmp.publish must be an object" });
+    } else {
+      checkAllowedKeys(rawCmp.publish, new Set(["tcf", "gpp"]), "resources.cmp.publish", issues);
+      checkOptionalBoolean(rawCmp.publish, "tcf", "resources.cmp.publish.tcf", issues);
+      checkOptionalBoolean(rawCmp.publish, "gpp", "resources.cmp.publish.gpp", issues);
+      if (rawCmp.publish.tcf === true) {
+        warnings.push({
+          path: "resources.cmp.publish.tcf",
+          code: "HOST_INSTALLER_REQUIRED",
+          message: "publish.tcf is enabled; host must supply an IAB-enrolled tcfInstaller at runtime",
+        });
+      }
+      if (rawCmp.publish.gpp === true) {
+        warnings.push({
+          path: "resources.cmp.publish.gpp",
+          code: "HOST_INSTALLER_REQUIRED",
+          message: "publish.gpp is enabled; host must supply a gpp installer at runtime",
+        });
+      }
+    }
+  }
+
+  if (rawCmp.recordConsent !== undefined) {
+    if (!isPlainObject(rawCmp.recordConsent)) {
+      issues.push({ path: "resources.cmp.recordConsent", code: "INVALID_TYPE", message: "resources.cmp.recordConsent must be an object" });
+    } else {
+      checkAllowedKeys(rawCmp.recordConsent, new Set(["enabled", "endpoint", "loads"]), "resources.cmp.recordConsent", issues);
+      checkOptionalBoolean(rawCmp.recordConsent, "enabled", "resources.cmp.recordConsent.enabled", issues);
+      checkOptionalNullableString(rawCmp.recordConsent, "endpoint", "resources.cmp.recordConsent.endpoint", issues);
+      checkOptionalBoolean(rawCmp.recordConsent, "loads", "resources.cmp.recordConsent.loads", issues);
+      if (rawCmp.recordConsent.enabled === true) {
+        if (
+          typeof rawCmp.recordConsent.endpoint !== "string" ||
+          !isSafeEndpointOrPath(rawCmp.recordConsent.endpoint, allowLocalHttp)
+        ) {
+          issues.push({
+            path: "resources.cmp.recordConsent.endpoint",
+            code: "INVALID_CONSENT_ENDPOINT",
+            message: "recordConsent.endpoint must be a safe path or https:// URL when recordConsent.enabled is true",
           });
         }
       }
     }
-    if (isPlainObject(rawCmp.banner.theme)) {
-      const theme = rawCmp.banner.theme;
-      for (const field of ["surface", "text", "accent", "onAccent", "radius", "font", "shadow"] as const) {
-        if (theme[field] !== undefined && !isSafeCssValue(theme[field])) {
-          issues.push({
-            path: `resources.cmp.banner.theme.${field}`,
-            code: "UNSAFE_CSS_VALUE",
-            message: `banner.theme.${field} contains forbidden CSS characters or directives`,
-          });
+  }
+
+  if (rawCmp.banner !== undefined) {
+    if (!isPlainObject(rawCmp.banner)) {
+      issues.push({ path: "resources.cmp.banner", code: "INVALID_TYPE", message: "resources.cmp.banner must be an object" });
+    } else {
+      checkAllowedKeys(rawCmp.banner, new Set(["enabled", "reopen", "links", "text", "theme"]), "resources.cmp.banner", issues);
+      checkOptionalBoolean(rawCmp.banner, "enabled", "resources.cmp.banner.enabled", issues);
+      checkOptionalBoolean(rawCmp.banner, "reopen", "resources.cmp.banner.reopen", issues);
+      if (rawCmp.banner.links !== undefined && !Array.isArray(rawCmp.banner.links)) {
+        issues.push({ path: "resources.cmp.banner.links", code: "INVALID_TYPE", message: "resources.cmp.banner.links must be an array" });
+      } else if (Array.isArray(rawCmp.banner.links)) {
+        for (let i = 0; i < rawCmp.banner.links.length; i++) {
+          const link = rawCmp.banner.links[i];
+          const p = `resources.cmp.banner.links[${i}]`;
+          if (!isPlainObject(link)) {
+            issues.push({ path: p, code: "INVALID_BANNER_LINK", message: "banner link must be an object" });
+            continue;
+          }
+          checkAllowedKeys(link, new Set(["label", "href"]), p, issues);
+          if (typeof link.label !== "string" || link.label.trim().length === 0 || link.label.length > 128) {
+            issues.push({ path: `${p}.label`, code: "INVALID_BANNER_LINK", message: "banner link label must be a non-empty string" });
+          }
+          if (typeof link.href !== "string" || !isSafeLinkHref(link.href)) {
+            issues.push({
+              path: `${p}.href`,
+              code: "UNSAFE_URL_SCHEME",
+              message: `banner link href "${String(link.href)}" must be a relative path (/...) or https:// URL`,
+            });
+          }
         }
       }
-      if (
-        theme.zIndex !== undefined &&
-        (typeof theme.zIndex !== "number" || !Number.isInteger(theme.zIndex) || theme.zIndex < 1 || theme.zIndex > 2147483647)
-      ) {
-        issues.push({
-          path: "resources.cmp.banner.theme.zIndex",
-          code: "INVALID_Z_INDEX",
-          message: "banner.theme.zIndex must be an integer between 1 and 2147483647",
-        });
+      if (rawCmp.banner.text !== undefined) {
+        validateBannerTextObject(rawCmp.banner.text, "resources.cmp.banner.text", issues);
+      }
+      if (rawCmp.banner.theme !== undefined) {
+        if (!isPlainObject(rawCmp.banner.theme)) {
+          issues.push({ path: "resources.cmp.banner.theme", code: "INVALID_TYPE", message: "resources.cmp.banner.theme must be an object" });
+        } else {
+          const theme = rawCmp.banner.theme;
+          checkAllowedKeys(
+            theme,
+            new Set(["surface", "text", "accent", "onAccent", "radius", "font", "shadow", "zIndex"]),
+            "resources.cmp.banner.theme",
+            issues,
+          );
+          for (const field of ["surface", "text", "accent", "onAccent", "radius", "font", "shadow"] as const) {
+            if (theme[field] !== undefined && !isSafeCssValue(theme[field])) {
+              issues.push({
+                path: `resources.cmp.banner.theme.${field}`,
+                code: "UNSAFE_CSS_VALUE",
+                message: `banner.theme.${field} contains forbidden CSS characters or directives`,
+              });
+            }
+          }
+          if (
+            theme.zIndex !== undefined &&
+            (typeof theme.zIndex !== "number" || !Number.isInteger(theme.zIndex) || theme.zIndex < 1 || theme.zIndex > 2147483647)
+          ) {
+            issues.push({
+              path: "resources.cmp.banner.theme.zIndex",
+              code: "INVALID_Z_INDEX",
+              message: "banner.theme.zIndex must be an integer between 1 and 2147483647",
+            });
+          }
+        }
       }
     }
   }
@@ -1185,12 +1595,6 @@ export function validatePixelConfig(input: unknown): ConfigValidationResult {
   }
 
   return { valid: true, issues, warnings, canonical };
-}
-
-function effectiveModelOf(override: RegionOverrideValue | undefined): ConsentModel | null {
-  if (!override) return null;
-  if (override === "opt-in" || override === "opt-out") return override;
-  return override.model ?? null;
 }
 
 function resourceMap(doc: PixelConfigDocument): Map<string, unknown> {
@@ -1292,11 +1696,18 @@ export function diffPixelConfig(
   if (current.resources.cmp.enabled && !desired.resources.cmp.enabled) {
     elevate("high", "cmp.enabled disabled turns off consent enforcement and banner");
   }
-  for (const key of Object.keys(desired.resources.cmp.regionOverrides)) {
-    const prevModel = effectiveModelOf(current.resources.cmp.regionOverrides[key]);
-    const nextModel = effectiveModelOf(desired.resources.cmp.regionOverrides[key]);
+  const effectiveNext = buildEffectiveAppliedDocument(current, desired, prune);
+  const affectedRegionKeys = [
+    ...new Set([
+      ...Object.keys(current.resources.cmp.regionOverrides),
+      ...Object.keys(effectiveNext.resources.cmp.regionOverrides),
+    ]),
+  ].sort();
+  for (const key of affectedRegionKeys) {
+    const prevModel = effectiveModelForRegionKey(key, current.resources.cmp.regionOverrides);
+    const nextModel = effectiveModelForRegionKey(key, effectiveNext.resources.cmp.regionOverrides);
     if (prevModel === "opt-in" && nextModel === "opt-out") {
-      elevate("high", `cmp.regionOverrides.${key} relaxes consent model from opt-in to opt-out`);
+      elevate("high", `cmp.regionOverrides.${key} relaxes effective consent model from opt-in to opt-out`);
     }
   }
   if (current.resources.pixel.collector !== desired.resources.pixel.collector) {
@@ -1437,7 +1848,7 @@ export function applyPixelConfig(
 
 export function compileRuntimeConfigs(
   input: PixelConfigInput,
-  options: { secrets?: Readonly<Record<string, string | undefined>> } = {},
+  options: { secrets?: Readonly<Record<string, string | undefined>>; allowProcessEnv?: boolean } = {},
 ): CompiledRuntimeConfigs {
   const validated = validatePixelConfig(input);
   if (!validated.valid || !validated.canonical) {
@@ -1449,11 +1860,12 @@ export function compileRuntimeConfigs(
   }
   const doc = validated.canonical;
   const secrets = options.secrets ?? {};
+  const allowProcessEnv = options.allowProcessEnv === true;
   const unresolvedSecretRefs: string[] = [];
 
   const lookup = (ref: SecretRef | null): string | undefined => {
     if (!ref) return undefined;
-    const resolved = resolveSecretRef(ref, secrets);
+    const resolved = resolveSecretRef(ref, secrets, { allowProcessEnv });
     if (resolved === undefined) unresolvedSecretRefs.push(ref.$secretRef);
     return resolved;
   };
@@ -1544,6 +1956,8 @@ export function compileRuntimeConfigs(
   ].join("\n");
 
   return {
+    shopifyEnabled: pixel.shopify.enabled,
+    cmpEnabled: cmp.enabled,
     pixelConfig,
     shopifyConfig,
     cmpConfig,

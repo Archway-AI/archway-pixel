@@ -7,7 +7,7 @@ import {
   canonicalizePixelConfig,
   createDefaultPixelConfig,
   diffPixelConfig,
-  mergeConfigOverlay,
+  mergeRawConfigOverlay,
   sha256Hex,
   validatePixelConfig,
   type ConfigValidationIssue,
@@ -598,6 +598,13 @@ function verifyAndRunEvalFile(rawText: string): PackIssue[] {
     }
     return issues;
   }
+  const metadata: Record<string, unknown> = {};
+  for (const [key, val] of Object.entries(parsed)) {
+    if (key !== "cases") metadata[key] = val;
+  }
+  for (const f of scanValueForRawSecrets(metadata, "evals/config-pack-evals.json")) {
+    issues.push({ code: "RAW_SECRET_FORBIDDEN", path: f.path, message: `Raw secret (${f.rule}) found in evals metadata` });
+  }
   for (let i = 0; i < parsed.cases.length; i++) {
     const c = parsed.cases[i];
     const p = `evals/config-pack-evals.json:cases[${i}]`;
@@ -778,7 +785,7 @@ export function verifyPixelAgentPack(packDir: string): PackVerifyResult {
               issues.push({ code: "INVALID_OVERLAY", path: rel, message: "Overlay must be a JSON object" });
               continue;
             }
-            const merged = mergeConfigOverlay(checked.canonical, ov);
+            const merged = mergeRawConfigOverlay(checked.canonical, ov);
             const mergedCheck = validatePixelConfig(merged);
             warnings.push(...mergedCheck.warnings);
             if (!mergedCheck.valid) {

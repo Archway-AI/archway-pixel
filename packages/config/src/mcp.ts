@@ -9,9 +9,10 @@ import {
   createDefaultPixelConfig,
   diffPixelConfig,
   getPixelConfigJsonSchema,
-  mergeConfigOverlay,
+  mergeRawConfigOverlay,
   revisionForDocument,
   validatePixelConfig,
+  type PixelConfigDocument,
   type PixelConfigInput,
 } from "./engine.ts";
 import { auditPixelPermissions, verifyPixelAgentPack } from "./devex.ts";
@@ -33,32 +34,99 @@ export type JsonRpcResponse = {
   error?: { code: number; message: string; data?: unknown };
 };
 
+export type McpServerOptions = {
+  defaultConfigPath?: string;
+};
+
 function toolOk(payload: unknown): { content: Array<{ type: "text"; text: string }> } {
   return { content: [{ type: "text", text: JSON.stringify(payload, null, 2) }] };
 }
 
-function toolErr(code: string, message: string, details?: unknown): { isError: true; content: Array<{ type: "text"; text: string }> } {
+function toolErr(
+  code: string,
+  message: string,
+  details?: unknown,
+): { isError: true; content: Array<{ type: "text"; text: string }> } {
   return {
     isError: true,
     content: [{ type: "text", text: JSON.stringify({ error: { code, message, ...(details ? { details } : {}) } }, null, 2) }],
   };
 }
 
-function readConfigOrDefault(filePath: string | undefined, inline: unknown): PixelConfigInput {
-  if (isPlainObject(inline)) return inline as PixelConfigInput;
-  if (typeof filePath === "string" && filePath.trim() && existsSync(filePath)) {
+function resolveDefaultConfigPath(options?: McpServerOptions): string | undefined {
+  const configured = options?.defaultConfigPath ?? process.env.ARCHWAY_PIXEL_CONFIG;
+  return typeof configured === "string" && configured.trim().length > 0 ? configured.trim() : undefined;
+}
+
+function resolveTargetFilePath(args: Record<string, unknown>, options?: McpServerOptions): string | undefined {
+  if (typeof args.file === "string" && args.file.trim().length > 0) return args.file.trim();
+  return resolveDefaultConfigPath(options);
+}
+
+function readConfigFromFileOrDefault(filePath: string | undefined): PixelConfigInput {
+  if (filePath && existsSync(filePath)) {
     return JSON.parse(readFileSync(filePath, "utf8")) as PixelConfigInput;
   }
   return createDefaultPixelConfig();
 }
 
-export async function handleMcpJsonRpcRequest(req: JsonRpcRequest): Promise<JsonRpcResponse | null> {
-  if (req.id === undefined && req.method.startsWith("notifications/")) {
+function resolveDesiredDocument(
+  rawDesired: unknown,
+  rawOverlay: unknown,
+): { ok: true; doc: PixelConfigDocument } | { ok: false; response: ReturnType<typeof toolErr> } {
+  const baseCheck = validatePixelConfig(rawDesired);
+  if (!baseCheck.valid || !baseCheck.canonical) {
+    return {
+      ok: false,
+      response: toolErr("CONFIG_INVALID", "Desired config failed validation", baseCheck.issues),
+    };
+  }
+  if (rawOverlay === undefined) return { ok: true, doc: baseCheck.canonical };
+  if (!isPlainObject(rawOverlay)) {
+    return {
+      ok: false,
+      response: toolErr("INVALID_OVERLAY", "overlay must be a JSON object"),
+    };
+  }
+  const merged = mergeRawConfigOverlay(baseCheck.canonical, rawOverlay);
+  const mergedCheck = validatePixelConfig(merged);
+  if (!mergedCheck.valid || !mergedCheck.canonical) {
+    return {
+      ok: false,
+      response: toolErr("CONFIG_INVALID", "Merged overlay config failed validation", mergedCheck.issues),
+    };
+  }
+  return { ok: true, doc: mergedCheck.canonical };
+}
+
+function isValidRpcId(value: unknown): value is string | number | null {
+  return value === null || typeof value === "string" || typeof value === "number";
+}
+
+export async function handleMcpJsonRpcRequest(
+  rawReq: unknown,
+  options: McpServerOptions = {},
+): Promise<JsonRpcResponse | null> {
+  if (!isPlainObject(rawReq)) {
+    return { jsonrpc: "2.0", id: null, error: { code: -32600, message: "Invalid Request" } };
+  }
+  const hasId = Object.hasOwn(rawReq, "id") && rawReq.id !== undefined;
+  const id = hasId && isValidRpcId(rawReq.id) ? rawReq.id : null;
+  if (
+    rawReq.jsonrpc !== "2.0" ||
+    typeof rawReq.method !== "string" ||
+    rawReq.method.length === 0 ||
+    (hasId && !isValidRpcId(rawReq.id))
+  ) {
+    return { jsonrpc: "2.0", id, error: { code: -32600, message: "Invalid Request" } };
+  }
+
+  const method = rawReq.method;
+  if (!hasId && method.startsWith("notifications/")) {
     return null;
   }
-  const id = req.id ?? null;
 
-  if (req.method === "initialize") {
+  if (method === "initialize") {
     return {
       jsonrpc: "2.0",
       id,
@@ -70,11 +138,11 @@ export async function handleMcpJsonRpcRequest(req: JsonRpcRequest): Promise<Json
     };
   }
 
-  if (req.method === "ping") {
+  if (method === "ping") {
     return { jsonrpc: "2.0", id, result: {} };
   }
 
-  if (req.method === "tools/list") {
+  if (method === "tools/list") {
     return {
       jsonrpc: "2.0",
       id,
@@ -92,8 +160,8 @@ export async function handleMcpJsonRpcRequest(req: JsonRpcRequest): Promise<Json
     };
   }
 
-  if (req.method === "tools/call") {
-    const params = isPlainObject(req.params) ? req.params : {};
+  if (method === "tools/call") {
+    const params = isPlainObject(rawReq.params) ? rawReq.params : {};
     const name = typeof params.name === "string" ? params.name : "";
     const args = isPlainObject(params.arguments) ? params.arguments : {};
 
@@ -103,13 +171,17 @@ export async function handleMcpJsonRpcRequest(req: JsonRpcRequest): Promise<Json
           return { jsonrpc: "2.0", id, result: toolOk(getPixelConfigJsonSchema()) };
 
         case "pixel_config_export": {
-          const doc = canonicalizePixelConfig(
-            readConfigOrDefault(typeof args.file === "string" ? args.file : undefined, undefined),
-          );
+          const targetFile = resolveTargetFilePath(args, options);
+          const doc = canonicalizePixelConfig(readConfigFromFileOrDefault(targetFile));
           return {
             jsonrpc: "2.0",
             id,
-            result: toolOk({ revision: revisionForDocument(doc), content_sha256: doc.content_sha256, config: doc }),
+            result: toolOk({
+              revision: revisionForDocument(doc),
+              content_sha256: doc.content_sha256,
+              ...(targetFile ? { file: targetFile } : {}),
+              config: doc,
+            }),
           };
         }
 
@@ -122,8 +194,20 @@ export async function handleMcpJsonRpcRequest(req: JsonRpcRequest): Promise<Json
               result: toolOk({ valid: false, issues: base.issues, warnings: base.warnings, content_sha256: null }),
             };
           }
-          if (isPlainObject(args.overlay)) {
-            const merged = mergeConfigOverlay(base.canonical, args.overlay);
+          if (args.overlay !== undefined) {
+            if (!isPlainObject(args.overlay)) {
+              return {
+                jsonrpc: "2.0",
+                id,
+                result: toolOk({
+                  valid: false,
+                  issues: [{ path: "overlay", code: "INVALID_OVERLAY", message: "overlay must be a JSON object" }],
+                  warnings: base.warnings,
+                  content_sha256: null,
+                }),
+              };
+            }
+            const merged = mergeRawConfigOverlay(base.canonical, args.overlay);
             const checked = validatePixelConfig(merged);
             return {
               jsonrpc: "2.0",
@@ -149,15 +233,13 @@ export async function handleMcpJsonRpcRequest(req: JsonRpcRequest): Promise<Json
         }
 
         case "pixel_config_diff": {
-          const current = readConfigOrDefault(undefined, args.current);
-          const baseCheck = validatePixelConfig(args.desired);
-          if (!baseCheck.valid || !baseCheck.canonical) {
-            return { jsonrpc: "2.0", id, result: toolErr("CONFIG_INVALID", "Desired config failed validation", baseCheck.issues) };
-          }
-          const desired = isPlainObject(args.overlay)
-            ? mergeConfigOverlay(baseCheck.canonical, args.overlay)
-            : baseCheck.canonical;
-          const plan = diffPixelConfig(current, desired, { prune: args.prune === true });
+          const targetFile = resolveTargetFilePath(args, options);
+          const current = isPlainObject(args.current)
+            ? (args.current as PixelConfigInput)
+            : readConfigFromFileOrDefault(targetFile);
+          const resolved = resolveDesiredDocument(args.desired, args.overlay);
+          if (!resolved.ok) return { jsonrpc: "2.0", id, result: resolved.response };
+          const plan = diffPixelConfig(current, resolved.doc, { prune: args.prune === true });
           return { jsonrpc: "2.0", id, result: toolOk(plan) };
         }
 
@@ -175,36 +257,53 @@ export async function handleMcpJsonRpcRequest(req: JsonRpcRequest): Promise<Json
               ),
             };
           }
-          const filePath = typeof args.file === "string" && args.file.trim() ? args.file.trim() : undefined;
-          const current = readConfigOrDefault(filePath, args.current);
-          const baseCheck = validatePixelConfig(args.desired);
-          if (!baseCheck.valid || !baseCheck.canonical) {
-            return { jsonrpc: "2.0", id, result: toolErr("CONFIG_INVALID", "Desired config failed validation", baseCheck.issues) };
+          const targetFile = resolveTargetFilePath(args, options);
+          if (!dryRun && !targetFile) {
+            return {
+              jsonrpc: "2.0",
+              id,
+              result: toolErr(
+                "TARGET_STATE_REQUIRED",
+                "Persisted pixel_config_apply requires file or ARCHWAY_PIXEL_CONFIG to be set",
+              ),
+            };
           }
-          const desired = isPlainObject(args.overlay)
-            ? mergeConfigOverlay(baseCheck.canonical, args.overlay)
-            : baseCheck.canonical;
-          const receipt = applyPixelConfig(current, desired, {
+          const current = targetFile
+            ? readConfigFromFileOrDefault(targetFile)
+            : isPlainObject(args.current)
+              ? (args.current as PixelConfigInput)
+              : createDefaultPixelConfig();
+
+          const resolved = resolveDesiredDocument(args.desired, args.overlay);
+          if (!resolved.ok) return { jsonrpc: "2.0", id, result: resolved.response };
+          const receipt = applyPixelConfig(current, resolved.doc, {
             dryRun,
             expectedPlanHash: planHash,
             expectedRevision: typeof args.expected_revision === "string" ? args.expected_revision : undefined,
             prune: args.prune === true,
           });
-          if (!dryRun && receipt.applied && filePath) {
-            await createFileConfigStore(filePath).write(receipt.config);
+          if (!dryRun && receipt.applied && targetFile) {
+            const store = createFileConfigStore(targetFile);
+            const swapped = await store.compareAndSwap!(receipt.previous_revision, receipt.config);
+            if (!swapped) {
+              return {
+                jsonrpc: "2.0",
+                id,
+                result: toolErr("REVISION_MISMATCH", "Target file changed concurrently; re-run diff before apply"),
+              };
+            }
           }
           return { jsonrpc: "2.0", id, result: toolOk(receipt) };
         }
 
         case "pixel_config_compile": {
-          const baseCheck = validatePixelConfig(args.config);
-          if (!baseCheck.valid || !baseCheck.canonical) {
-            return { jsonrpc: "2.0", id, result: toolErr("CONFIG_INVALID", "Config failed validation", baseCheck.issues) };
-          }
-          const target = isPlainObject(args.overlay)
-            ? mergeConfigOverlay(baseCheck.canonical, args.overlay)
-            : baseCheck.canonical;
-          return { jsonrpc: "2.0", id, result: toolOk(compileRuntimeConfigs(target)) };
+          const resolved = resolveDesiredDocument(args.config, args.overlay);
+          if (!resolved.ok) return { jsonrpc: "2.0", id, result: resolved.response };
+          return {
+            jsonrpc: "2.0",
+            id,
+            result: toolOk(compileRuntimeConfigs(resolved.doc, { allowProcessEnv: false })),
+          };
         }
 
         case "pixel_permissions_audit": {
@@ -243,28 +342,34 @@ export async function handleMcpJsonRpcRequest(req: JsonRpcRequest): Promise<Json
   return {
     jsonrpc: "2.0",
     id,
-    error: { code: -32601, message: `Method not found: ${req.method}` },
+    error: { code: -32601, message: `Method not found: ${method}` },
   };
 }
 
 export async function runStdioMcpServer(
   input: NodeJS.ReadableStream = process.stdin,
   output: NodeJS.WritableStream = process.stdout,
+  options: McpServerOptions = {},
 ): Promise<void> {
   const rl = createInterface({ input, crlfDelay: Infinity });
   for await (const line of rl) {
     const trimmed = line.trim();
     if (!trimmed) continue;
-    let parsed: JsonRpcRequest;
+    let parsed: unknown;
     try {
-      parsed = JSON.parse(trimmed) as JsonRpcRequest;
+      parsed = JSON.parse(trimmed);
     } catch {
       output.write(`${JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } })}\n`);
       continue;
     }
-    const response = await handleMcpJsonRpcRequest(parsed);
-    if (response) {
-      output.write(`${JSON.stringify(response)}\n`);
+    try {
+      const response = await handleMcpJsonRpcRequest(parsed, options);
+      if (response) {
+        output.write(`${JSON.stringify(response)}\n`);
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Internal error";
+      output.write(`${JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32603, message } })}\n`);
     }
   }
 }

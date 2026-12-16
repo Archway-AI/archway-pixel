@@ -360,6 +360,41 @@ describe("archway.pixel.config.v1 engine", () => {
     expect(res.valid).toBe(false);
     expect(res.issues.some((i) => i.code === "UNSAFE_CSS_VALUE")).toBe(true);
   });
+
+  it("rejects invalid schema types such as string booleans and invalid overlays instead of resetting to defaults", () => {
+    const badTypes = makeSampleConfig() as unknown as Record<string, unknown>;
+    const cmp = (badTypes.resources as Record<string, unknown>).cmp as Record<string, unknown>;
+    (cmp.google as Record<string, unknown>).enabled = "false";
+    (cmp.regionOverrides as Record<string, unknown>).US = { defaults: { marketing: "false" } };
+    const typeRes = validatePixelConfig(badTypes);
+    expect(typeRes.valid).toBe(false);
+    expect(typeRes.issues.some((i) => i.path === "resources.cmp.google.enabled")).toBe(true);
+    expect(typeRes.issues.some((i) => i.path === "resources.cmp.regionOverrides.US.defaults.marketing")).toBe(true);
+
+    expect(() => mergeConfigOverlay(makeSampleConfig(), { resources: null })).toThrow(/CONFIG_INVALID/);
+  });
+
+  it("flags inherited and pruned regional consent relaxations as high risk and preserves compiled activation flags", () => {
+    const base = createDefaultPixelConfig();
+    const withGermanyOptOut = structuredClone(base);
+    withGermanyOptOut.resources.cmp.regionOverrides.DE = "opt-out";
+    const dePlan = diffPixelConfig(base, withGermanyOptOut);
+    expect(dePlan.risk.level).toBe("high");
+    expect(dePlan.risk.reasons.some((r) => r.includes("DE"))).toBe(true);
+
+    const withNyOptIn = structuredClone(base);
+    withNyOptIn.resources.cmp.regionOverrides["US-NY"] = "opt-in";
+    const pruneNyPlan = diffPixelConfig(withNyOptIn, base, { prune: true });
+    expect(pruneNyPlan.risk.level).toBe("high");
+    expect(pruneNyPlan.risk.reasons.some((r) => r.includes("US-NY"))).toBe(true);
+
+    const disabled = makeSampleConfig();
+    disabled.resources.cmp.enabled = false;
+    disabled.resources.pixel.shopify.enabled = false;
+    const compiled = compileRuntimeConfigs(disabled);
+    expect(compiled.cmpEnabled).toBe(false);
+    expect(compiled.shopifyEnabled).toBe(false);
+  });
 });
 
 describe("Config-as-Code HTTP API and MCP manifest handler", () => {
@@ -434,5 +469,44 @@ describe("Config-as-Code HTTP API and MCP manifest handler", () => {
         "pixel_pack_verify",
       ]),
     );
+  });
+
+  it("serializes concurrent HTTP applies atomically and rejects invalid overlays", async () => {
+    const base = createDefaultPixelConfig();
+    const store = createInMemoryConfigStore(base);
+    const handler = createPixelConfigHttpHandler({ store });
+    const rev = (await handler({ method: "GET", path: "/v1/config/export" })).headers.etag!;
+
+    const badOverlay = await handler({
+      method: "POST",
+      path: "/v1/config/validate",
+      body: { config: base, overlay: { resources: null } },
+    });
+    expect(badOverlay.status).toBe(200);
+    expect((badOverlay.body as { valid: boolean }).valid).toBe(false);
+
+    const a = makeSampleConfig();
+    const b = makeSampleConfig();
+    b.resources.pixel.build = "2026.12.17";
+    const planA = diffPixelConfig(base, a).plan_hash;
+    const planB = diffPixelConfig(base, b).plan_hash;
+
+    const [resA, resB] = await Promise.all([
+      handler({
+        method: "POST",
+        path: "/v1/config/apply",
+        headers: { "idempotency-key": "concurrent-a" },
+        body: { config: a, dry_run: false, expected_revision: rev, plan_hash: planA },
+      }),
+      handler({
+        method: "POST",
+        path: "/v1/config/apply",
+        headers: { "idempotency-key": "concurrent-b" },
+        body: { config: b, dry_run: false, expected_revision: rev, plan_hash: planB },
+      }),
+    ]);
+
+    const statuses = [resA.status, resB.status].sort();
+    expect(statuses).toEqual([200, 409]);
   });
 });
