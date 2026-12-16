@@ -1,0 +1,130 @@
+{
+  "content_sha256": "ea4ba0d821d5525efa8c08c895d22163373f3d10246f9fd25537311a79c658de",
+  "resources": {
+    "cmp": {
+      "banner": {
+        "enabled": true,
+        "links": [
+          {
+            "href": "/policies/privacy-policy",
+            "label": "Privacy Policy"
+          },
+          {
+            "href": "/policies/cookie-policy",
+            "label": "Cookie Policy"
+          }
+        ],
+        "reopen": true,
+        "text": {
+          "acceptAll": "Accept all",
+          "description": "We use first-party cookies and similar technologies for analytics, marketing, and storefront preferences.",
+          "managePreferences": "Manage preferences",
+          "rejectAll": "Reject non-essential",
+          "title": "Northwind Goods privacy choices"
+        },
+        "theme": {
+          "accent": "#114d48",
+          "font": "system-ui, -apple-system, \"Segoe UI\", Roboto, sans-serif",
+          "onAccent": "#ffffff",
+          "radius": "8px",
+          "shadow": "0 8px 32px rgb(0 0 0 / 0.18)",
+          "surface": "#ffffff",
+          "text": "#18181b",
+          "zIndex": 2147483000
+        }
+      },
+      "cookie": {
+        "domain": ".northwind-goods.example",
+        "maxAgeDays": 180,
+        "name": "_archway_consent"
+      },
+      "defaultRegion": null,
+      "enabled": true,
+      "google": {
+        "enabled": true,
+        "waitForUpdate": 500
+      },
+      "policyRevision": "2026-12-v1",
+      "publish": {
+        "gpp": false,
+        "tcf": false
+      },
+      "recordConsent": {
+        "enabled": true,
+        "endpoint": "https://shop.northwind-goods.example/api/consent",
+        "loads": false
+      },
+      "regionOverrides": {
+        "US-NY": "opt-in"
+      },
+      "shop": "northwind-goods.myshopify.com",
+      "shopify": {
+        "forward": false,
+        "headless": null,
+        "install": true,
+        "mode": "wrap"
+      },
+      "tenant": "northwind-goods"
+    },
+    "pixel": {
+      "batchSize": 20,
+      "build": "2026.12.16",
+      "collector": "https://shop.northwind-goods.example/api/collect",
+      "cookieDomain": ".northwind-goods.example",
+      "customPixels": [
+        {
+          "enabled": true,
+          "key": "analytics-observer",
+          "name": "First-Party Analytics Observer",
+          "permissions": {
+            "analytics": true,
+            "marketing": false,
+            "preferences": false,
+            "saleOfData": "disabled"
+          }
+        }
+      ],
+      "debug": false,
+      "environment": "production",
+      "flushMs": 2000,
+      "ga4": {
+        "inboundDataLayerSource": false,
+        "outboundDataLayer": true
+      },
+      "hydrogen": {
+        "bufferSize": 500,
+        "installAnalyticsBus": true,
+        "shop": {
+          "channel": "hydrogen",
+          "shopId": "gid://shopify/Shop/100000001",
+          "storefrontId": "northwind-goods-web"
+        }
+      },
+      "inApp": {
+        "customerToken": null,
+        "enabled": false,
+        "endpoint": null
+      },
+      "inbox": {
+        "baseUrl": null,
+        "customerToken": null,
+        "enabled": false,
+        "feedId": "default"
+      },
+      "maxQueue": 200,
+      "sessionMs": 1800000,
+      "shopify": {
+        "currency": "USD",
+        "enabled": true,
+        "encode": "engine",
+        "publishStandard": true
+      },
+      "tenantId": "northwind-goods",
+      "token": {
+        "$secretRef": "env:ARCHWAY_PIXEL_TOKEN"
+      }
+    }
+  },
+  "schema": "archway.pixel.config.v1",
+  "schema_version": "1"
+}

@@ -1,0 +1,77 @@
+{
+  "name": "@archwayai/pixel-config",
+  "version": "0.1.0",
+  "description": "Archway Pixel & CMP Config-as-Code engine (archway.pixel.config.v1), runtime compiler, CLI, stdio MCP server, and Agent Pack verifier",
+  "keywords": [
+    "archway",
+    "pixel",
+    "cmp",
+    "config-as-code",
+    "mcp",
+    "cli",
+    "agent-pack",
+    "consent",
+    "analytics"
+  ],
+  "author": "Archway AI",
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "bin": {
+    "archway-pixel": "./dist/cli-main.js"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./http": {
+      "types": "./dist/http.d.ts",
+      "import": "./dist/http.js"
+    },
+    "./mcp": {
+      "types": "./dist/mcp.d.ts",
+      "import": "./dist/mcp.js"
+    },
+    "./cli": {
+      "types": "./dist/cli.d.ts",
+      "import": "./dist/cli.js"
+    },
+    "./devex": {
+      "types": "./dist/devex.d.ts",
+      "import": "./dist/devex.js"
+    },
+    "./schema.json": "./dist/schema.json"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "scripts": {
+    "build": "node ../../scripts/build-package.mjs config",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@archwayai/cmp": "workspace:*",
+    "@archwayai/pixel": "workspace:*"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Archway-AI/archway-pixel.git",
+    "directory": "packages/config"
+  },
+  "bugs": {
+    "url": "https://github.com/Archway-AI/archway-pixel/issues"
+  },
+  "homepage": "https://github.com/Archway-AI/archway-pixel/tree/main/packages/config#readme"
+}

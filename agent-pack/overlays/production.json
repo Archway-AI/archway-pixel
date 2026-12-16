@@ -1,0 +1,15 @@
+{
+  "resources": {
+    "pixel": {
+      "collector": "https://shop.northwind-goods.example/api/collect",
+      "environment": "production",
+      "debug": false,
+      "cookieDomain": ".northwind-goods.example"
+    },
+    "cmp": {
+      "cookie": {
+        "domain": ".northwind-goods.example"
+      }
+    }
+  }
+}

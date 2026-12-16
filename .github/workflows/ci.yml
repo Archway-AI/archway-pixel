@@ -37,6 +37,7 @@ jobs:
       - run: pnpm build
       # Fails the build when a bundle exceeds its gzip budget (scripts/size-budget.mjs).
       - run: pnpm size
+      - run: pnpm pack:verify
       - run: pnpm pack:check
       - name: Install Playwright Chromium
         if: matrix.node == 24

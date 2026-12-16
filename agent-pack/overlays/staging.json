@@ -1,0 +1,20 @@
+{
+  "resources": {
+    "pixel": {
+      "collector": "https://staging.northwind-goods.example/api/collect",
+      "environment": "preview",
+      "debug": true,
+      "cookieDomain": ".staging.northwind-goods.example"
+    },
+    "cmp": {
+      "cookie": {
+        "domain": ".staging.northwind-goods.example"
+      },
+      "recordConsent": {
+        "enabled": true,
+        "endpoint": "https://staging.northwind-goods.example/api/consent",
+        "loads": false
+      }
+    }
+  }
+}

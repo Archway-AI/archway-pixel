@@ -1,0 +1,30 @@
+{
+  "schema": "archway.pack_evals.v1",
+  "cases": [
+    {
+      "id": "reject-raw-secret-in-pixel-token",
+      "kind": "negative",
+      "expected_code": "RAW_SECRET_FORBIDDEN",
+      "input": {
+        "schema": "archway.pixel.config.v1",
+        "schema_version": "1",
+        "resources": {
+          "pixel": {
+            "collector": "/api/collect",
+            "token": "pk_live_1234567890abcdef"
+          },
+          "cmp": {
+            "policyRevision": "2026-12-v1"
+          }
+        }
+      }
+    },
+    {
+      "id": "flag-policy-revision-bump-high-risk",
+      "kind": "diff_risk",
+      "expected_risk": "high",
+      "before_policy_revision": "2026-12-v1",
+      "after_policy_revision": "2026-12-v2"
+    }
+  ]
+}

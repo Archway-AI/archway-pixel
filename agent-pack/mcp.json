@@ -1,0 +1,17 @@
+{
+  "schema": "archway.mcp_client.v1",
+  "mcpServers": {
+    "archway-pixel": {
+      "transport": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@archwayai/pixel-config",
+        "mcp"
+      ],
+      "env": {
+        "ARCHWAY_PIXEL_CONFIG": "./config.json"
+      }
+    }
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "schema": "archway.permissions.v1",
+  "default_policy": "deny",
+  "allow": [
+    "pixel_config_schema",
+    "pixel_config_export",
+    "pixel_config_validate",
+    "pixel_config_diff",
+    "pixel_config_compile",
+    "pixel_permissions_audit",
+    "pixel_pack_verify"
+  ],
+  "approval_gates": {
+    "pixel_config_apply": {
+      "require_confirm": true,
+      "require_plan_hash": true,
+      "require_human_approval_on_high_risk": true
+    }
+  },
+  "forbidden_patterns": [
+    "*",
+    "raw_secrets",
+    "unverified_host_sync"
+  ]
+}
