@@ -15,9 +15,10 @@
     "lint": "eslint .",
     "test": "pnpm -r test",
     "size": "pnpm -r size",
-    "pack:check": "npm pack ./packages/pixel --dry-run && npm pack ./packages/cmp --dry-run",
+    "pack:verify": "node packages/config/dist/cli-main.js pack verify agent-pack",
+    "pack:check": "npm pack ./packages/pixel --dry-run && npm pack ./packages/cmp --dry-run && npm pack ./packages/config --dry-run",
     "e2e": "playwright test -c e2e/playwright.config.ts",
-    "check": "pnpm typecheck && pnpm lint && pnpm test && pnpm build && pnpm size && pnpm pack:check && pnpm e2e"
+    "check": "pnpm typecheck && pnpm lint && pnpm test && pnpm build && pnpm size && pnpm pack:verify && pnpm pack:check && pnpm e2e"
   },
   "devDependencies": {
     "@archwayai/connections-spec": "^0.2.1",

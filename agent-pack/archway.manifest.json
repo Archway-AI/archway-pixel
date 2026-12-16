@@ -1,0 +1,17 @@
+{
+  "schema": "archway.agent_pack.v1",
+  "package": "@archwayai/pixel-config",
+  "package_version": "0.1.0",
+  "config_schema": "archway.pixel.config.v1",
+  "files": {
+    "AGENTS.md": "sha256:59f94737176abc7d992702d6889755575d4080e826c407d43d9c715062616757",
+    "config.json": "sha256:80a16c678132631d9b9758f53f0a85dd2f0a52d4080c31c0198c88d83832a09e",
+    "evals/config-pack-evals.json": "sha256:19e84b31fc4fc0103e6d7cddea0534211efe78beaab9eb9d7fff3aed26601abd",
+    "mcp.json": "sha256:b7718b3fa119a006458670a5d5a5b24415d9b430fe51789cc394489a3000f601",
+    "overlays/production.json": "sha256:036dd0562b4b0acfb37a2b6386723651064e2b04ab8665b7b997121f2a20081d",
+    "overlays/staging.json": "sha256:7ffc6c16684b90265480feb648ec741573abb2adaa5260c88318c5750f4e2921",
+    "permissions.json": "sha256:b8bfd5b84eb84043f927e4bddf3c11121cf01936dc543b699e6dc2e4546216eb",
+    "skills/pixel-config-ops/SKILL.md": "sha256:8fa9925fefc9595f3ec768c38b668ec0ac7dc62f1596307652c5944cb328ce9d",
+    "templates/consent-banner-copy.md": "sha256:b5104ba1fb2cb4dfb77e961c6e7ee1ac359a728f762a53c9664560dec87a27c5"
+  }
+}

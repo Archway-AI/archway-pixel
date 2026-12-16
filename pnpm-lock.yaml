@@ -75,6 +75,15 @@ importers:
         specifier: '>=18'
         version: 19.3.1
 
+  packages/config:
+    devDependencies:
+      '@archwayai/cmp':
+        specifier: workspace:*
+        version: link:../cmp
+      '@archwayai/pixel':
+        specifier: workspace:*
+        version: link:../pixel
+
   packages/pixel:
     dependencies:
       '@shopify/hydrogen':
