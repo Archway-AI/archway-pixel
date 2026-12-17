@@ -40,11 +40,40 @@ export interface InAppEvaluator {
   destroy(): void;
 }
 
-function matchesUrlGlob(path: string, glob?: string): boolean {
-  if (!glob || glob === "*") return true;
-  const escaped = glob.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replaceAll("*", ".*");
-  return new RegExp(`^${escaped}$`).test(path);
+type CompiledGlob = null | { readonly prefix: string; readonly suffix: string; readonly mid: readonly string[]; readonly exact: boolean };
+
+function compileUrlGlob(glob?: string): CompiledGlob {
+  if (!glob || glob === "*") return null;
+  const parts = glob.split("*");
+  if (parts.length === 1) return { prefix: glob, suffix: "", mid: [], exact: true };
+  const prefix = parts[0]!;
+  const suffix = parts[parts.length - 1]!;
+  const mid: string[] = [];
+  for (let i = 1; i < parts.length - 1; i++) {
+    if (parts[i]!.length > 0) mid.push(parts[i]!);
+  }
+  return { prefix, suffix, mid, exact: false };
 }
+
+function matchesCompiledGlob(path: string, g: CompiledGlob): boolean {
+  if (g === null) return true;
+  if (g.exact) return path === g.prefix;
+  const { prefix, suffix, mid } = g;
+  if (path.length < prefix.length + suffix.length) return false;
+  if (prefix && !path.startsWith(prefix)) return false;
+  if (suffix && !path.endsWith(suffix)) return false;
+  let pos = prefix.length;
+  const end = path.length - suffix.length;
+  for (let i = 0; i < mid.length; i++) {
+    const seg = mid[i]!;
+    const idx = path.indexOf(seg, pos);
+    if (idx === -1 || idx + seg.length > end) return false;
+    pos = idx + seg.length;
+  }
+  return true;
+}
+
+type CompiledCampaign = { readonly campaign: EligibleInAppCampaign; readonly glob: CompiledGlob };
 
 /**
  * Local zero-latency Triggered Ephemeral In-App evaluator:
@@ -55,7 +84,23 @@ export function createInAppEvaluator(config: InAppEvaluatorConfig): InAppEvaluat
   const fetchFn = config.fetchImpl ?? globalThis.fetch.bind(globalThis);
   const now = config.now ?? Date.now;
   let eligible: EligibleInAppCampaign[] = [];
+  let eligibleByEvent = new Map<string, CompiledCampaign[]>();
+  let eligibleById = new Map<string, EligibleInAppCampaign>();
   const impressions = new Map<string, { count: number; lastMs: number }>();
+
+  const setEligible = (next: EligibleInAppCampaign[]) => {
+    eligible = next;
+    eligibleByEvent = new Map();
+    eligibleById = new Map();
+    for (let i = 0; i < next.length; i++) {
+      const c = next[i]!;
+      if (!eligibleById.has(c.campaignId)) eligibleById.set(c.campaignId, c);
+      const evName = c.triggerRule.eventName;
+      let bucket = eligibleByEvent.get(evName);
+      if (!bucket) { bucket = []; eligibleByEvent.set(evName, bucket); }
+      bucket.push({ campaign: c, glob: compileUrlGlob(c.triggerRule.urlGlob) });
+    }
+  };
   const pendingTimers = new Set<ReturnType<typeof setTimeout>>();
   let destroyed = false;
   let pendingRefresh = false;
@@ -81,7 +126,7 @@ export function createInAppEvaluator(config: InAppEvaluatorConfig): InAppEvaluat
     if (eligible.length > 0 || refreshInFlight > 0 || hadRefreshRequest) {
       pendingRefresh = true;
     }
-    eligible = [];
+    setEligible([]);
   };
 
   const syncConsent = () => {
@@ -106,7 +151,7 @@ export function createInAppEvaluator(config: InAppEvaluatorConfig): InAppEvaluat
       if (!destroyed) handleAnalyticsClosed();
       return;
     }
-    const current = eligible.find((c) => c.campaignId === campaignId);
+    const current = eligibleById.get(campaignId);
     if (!current || !canShow(current, nowMs)) return;
     const prev = impressions.get(current.campaignId);
     impressions.set(current.campaignId, { count: (prev?.count ?? 0) + 1, lastMs: nowMs });
@@ -142,7 +187,7 @@ export function createInAppEvaluator(config: InAppEvaluatorConfig): InAppEvaluat
         return eligible;
       }
       if (seq !== refreshSeq) return eligible;
-      eligible = [...(body.campaigns ?? [])].sort((a, b) => a.priority - b.priority);
+      setEligible([...(body.campaigns ?? [])].sort((a, b) => a.priority - b.priority));
       return eligible;
     } catch (error) {
       if (!destroyed && !hasAnalyticsConsent()) {
@@ -160,13 +205,18 @@ export function createInAppEvaluator(config: InAppEvaluatorConfig): InAppEvaluat
       if (!destroyed) handleAnalyticsClosed();
       return;
     }
+    const candidates = eligibleByEvent.get(event.event_name);
+    if (!candidates) return;
     const nowMs = now();
-    const match = eligible.find(
-      (c) =>
-        c.triggerRule.eventName === event.event_name &&
-        matchesUrlGlob(event.context.page_path, c.triggerRule.urlGlob) &&
-        canShow(c, nowMs),
-    );
+    const path = event.context.page_path;
+    let match: EligibleInAppCampaign | undefined;
+    for (let i = 0; i < candidates.length; i++) {
+      const entry = candidates[i]!;
+      if (matchesCompiledGlob(path, entry.glob) && canShow(entry.campaign, nowMs)) {
+        match = entry.campaign;
+        break;
+      }
+    }
     if (!match) return;
     const delaySec = match.triggerRule.delaySec;
     if (typeof delaySec === "number" && Number.isFinite(delaySec) && delaySec > 0) {
@@ -237,7 +287,7 @@ export function createInAppEvaluator(config: InAppEvaluatorConfig): InAppEvaluat
       unsubscribeSource?.();
       doc?.removeEventListener("visitorConsentCollected", onDocConsent);
       doc?.removeEventListener("archway:consent", onDocConsent);
-      eligible = [];
+      setEligible([]);
     },
   };
 }

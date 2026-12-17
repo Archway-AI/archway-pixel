@@ -1,6 +1,6 @@
 // The CMP core: resolves the region rule, loads the stored choice, applies GPC, and publishes every change to the shared signals.
 // Every call into the page is guarded; an error is reported through `onError` and never stops the page or a pixel event.
-import { readConsentCookie, readStoredGpc, packCategories, packUnset, unpackCategories, unpackUnset, writeConsentCookie, CONSENT_COOKIE } from "./cookie.ts";
+import { readConsentCookieAndGpc, packCategories, packUnset, unpackCategories, unpackUnset, writeConsentCookie, CONSENT_COOKIE } from "./cookie.ts";
 import type { StoredConsent } from "./cookie.ts";
 import { gpcObjection, readGpc } from "./gpc.ts";
 import { googleConsentPlugin } from "./google.ts";
@@ -98,8 +98,7 @@ export function createCmp(config: CmpConfig = {}, win: Window = window, extraPlu
 
   const region = guard("region", () => resolveRegion(config.region, win), null);
   const rule = guard("region rule", () => ruleForRegion(region, config.regionOverrides), ruleForRegion(null));
-  const stored = guard("cookie read", () => readConsentCookie(doc, { policyRevision, now: now(), name: cookieOpts.name, maxAgeDays: cookieOpts.maxAgeDays }), null);
-  const storedGpc = guard("cookie read", () => readStoredGpc(doc, cookieOpts.name), undefined);
+  const { stored, gpc: storedGpc } = guard("cookie read", () => readConsentCookieAndGpc(doc, { policyRevision, now: now(), name: cookieOpts.name, maxAgeDays: cookieOpts.maxAgeDays }), { stored: null, gpc: undefined });
   const objection = gpcObjection(guard("gpc", () => readGpc(win.navigator), false), storedGpc, now());
   const gpcAt = objection.observedAt;
   const newGpc = objection.active && gpcObjection(false, storedGpc, now()).active === false;

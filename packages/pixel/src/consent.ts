@@ -52,11 +52,11 @@ const regionOf = (p: CustomerPrivacyReader): string | undefined => {
   return r && /^[A-Z]{4}$/.test(r) ? `${r.slice(0, 2)}-${r.slice(2)}` : r;
 };
 
+const hasGpc = (win: Window): boolean => { try { return (win.navigator as { globalPrivacyControl?: boolean }).globalPrivacyControl === true; } catch { return false; } };
+
 /** Global Privacy Control caps every source the same way: marketing and data sale off, whatever the source reported. The pixel applies it to each read, so a static or manual source is capped too. */
 export function capGpc(s: ConsentSnapshot, win: Window): ConsentSnapshot {
-  let on = s.gpc === true;
-  try { on ||= (win.navigator as { globalPrivacyControl?: boolean }).globalPrivacyControl === true; } catch { /* an unreadable signal is no signal */ }
-  return on ? { ...s, categories: { ...s.categories, marketing: false, saleOfData: false }, gpc: true } : s;
+  return s.gpc === true || hasGpc(win) ? { ...s, categories: { ...s.categories, marketing: false, saleOfData: false }, gpc: true } : s;
 }
 
 const CHANGE_EVENTS = ["visitorConsentCollected", "archway:consent"];
@@ -65,7 +65,7 @@ const UNKNOWN: ConsentSnapshot = { decided: false, categories: NO_CONSENT, sourc
 /** Reads consent from `window.Shopify.customerPrivacy` (Archway CMP, or Shopify's script). Waits, bounded, for the API to appear. */
 export function shopifyConsent(win: Window = window): ConsentSource {
   const api = () => (win as { Shopify?: { customerPrivacy?: CustomerPrivacyReader } }).Shopify?.customerPrivacy;
-  const gpc = () => { try { return (win.navigator as { globalPrivacyControl?: boolean }).globalPrivacyControl === true || undefined; } catch { return undefined; } };
+  const gpc = () => hasGpc(win) || undefined;
   return {
     read() {
       try {

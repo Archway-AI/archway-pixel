@@ -36,9 +36,15 @@ export const unpackCategories = (c: NonNullable<StoredConsent["c"]>): Categories
 
 export function readCookie(doc: Document | undefined, name: string): string | null {
   try {
-    for (const part of (doc?.cookie ?? "").split(";")) {
-      const i = part.indexOf("=");
-      if (i !== -1 && part.slice(0, i).trim() === name) return decodeURIComponent(part.slice(i + 1).trim());
+    const raw = doc?.cookie ?? "";
+    for (let i = 0; i < raw.length; ) {
+      const semi = raw.indexOf(";", i);
+      const end = semi === -1 ? raw.length : semi;
+      const eq = raw.indexOf("=", i);
+      if (eq !== -1 && eq < end && raw.slice(i, eq).trim() === name) {
+        return decodeURIComponent(raw.slice(eq + 1, end).trim());
+      }
+      i = end + 1;
     }
   } catch { /* unreadable */ }
   return null;
@@ -46,22 +52,36 @@ export function readCookie(doc: Document | undefined, name: string): string | nu
 
 const bit = (x: unknown) => x === 0 || x === 1;
 
-/** Parse and validate. Returns null when absent, malformed, expired, or written under a different policy revision. */
-export function readConsentCookie(doc: Document | undefined, opts: { policyRevision: string; now: number; name?: string; maxAgeDays?: number }): StoredConsent | null {
+function validateStoredConsent(v: Partial<StoredConsent> | null, opts: { policyRevision: string; now: number; maxAgeDays?: number }): StoredConsent | null {
+  const maxAge = (opts.maxAgeDays ?? CONSENT_MAX_AGE_DAYS) * MS_PER_DAY;
+  if (!v || v.v !== 1 || v.rev !== opts.policyRevision || typeof v.t !== "number" || !(v.t <= opts.now && opts.now < v.t + maxAge)) return null;
+  if (typeof v.rg !== "string" || typeof v.rl !== "string" || typeof v.act !== "string") return null;
+  if (v.c !== null && !(v.c && bit(v.c.a) && bit(v.c.m) && bit(v.c.p) && bit(v.c.s))) return null;
+  if (v.gpc !== undefined && typeof v.gpc !== "number") return null;
+  if (v.u !== undefined && !(typeof v.u === "string" && /^[amps]{1,4}$/.test(v.u))) return null;
+  return v as StoredConsent;
+}
+
+/** Reads and parses the consent cookie once, returning both the validated choice (if valid for this revision/age) and any stored GPC observation time. */
+export function readConsentCookieAndGpc(
+  doc: Document | undefined,
+  opts: { policyRevision: string; now: number; name?: string; maxAgeDays?: number },
+): { stored: StoredConsent | null; gpc: number | undefined } {
   try {
     const raw = readCookie(doc, opts.name ?? CONSENT_COOKIE);
-    if (!raw) return null;
-    const v = JSON.parse(raw) as Partial<StoredConsent>;
-    const maxAge = (opts.maxAgeDays ?? CONSENT_MAX_AGE_DAYS) * MS_PER_DAY;
-    if (!v || v.v !== 1 || v.rev !== opts.policyRevision || typeof v.t !== "number" || !(v.t <= opts.now && opts.now < v.t + maxAge)) return null;
-    if (typeof v.rg !== "string" || typeof v.rl !== "string" || typeof v.act !== "string") return null;
-    if (v.c !== null && !(v.c && bit(v.c.a) && bit(v.c.m) && bit(v.c.p) && bit(v.c.s))) return null;
-    if (v.gpc !== undefined && typeof v.gpc !== "number") return null;
-    if (v.u !== undefined && !(typeof v.u === "string" && /^[amps]{1,4}$/.test(v.u))) return null;
-    return v as StoredConsent;
+    if (!raw) return { stored: null, gpc: undefined };
+    const parsed = JSON.parse(raw) as Partial<StoredConsent> | null;
+    const rawGpc = parsed && typeof parsed === "object" ? (parsed as { gpc?: unknown }).gpc : undefined;
+    const gpc = typeof rawGpc === "number" && Number.isFinite(rawGpc) ? rawGpc : undefined;
+    return { stored: validateStoredConsent(parsed, opts), gpc };
   } catch {
-    return null;
+    return { stored: null, gpc: undefined };
   }
+}
+
+/** Parse and validate. Returns null when absent, malformed, expired, or written under a different policy revision. */
+export function readConsentCookie(doc: Document | undefined, opts: { policyRevision: string; now: number; name?: string; maxAgeDays?: number }): StoredConsent | null {
+  return readConsentCookieAndGpc(doc, opts).stored;
 }
 
 /** The stored GPC observation time, read regardless of policy revision or choice age (the objection has its own 180-day limit). */

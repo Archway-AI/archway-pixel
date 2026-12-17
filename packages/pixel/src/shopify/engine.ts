@@ -4,7 +4,7 @@
 // runs when the batch is sent, which may be on another page. docs/collector-gaps.md lists what the engine loses or refuses.
 import type { ArchwayBatch, ArchwayEvent } from "../spec/types.ts";
 import { PROTOCOL_VERSION } from "../spec/names.ts";
-import { REGISTRY, SHOPIFY_NAME_OF_CORE } from "./registry.ts";
+import { clean, REGISTRY, SHOPIFY_NAME_OF_CORE } from "./registry.ts";
 import type { PixelContext, StandardEventName } from "./types.ts";
 
 /** The 13 names the engine collector accepts. `alert_displayed` and `ui_extension_errored` are standard in Shopify, but the engine refuses them today. */
@@ -25,7 +25,6 @@ export type EngineEncoderOptions = {
   window?: Window;
 };
 
-const bytes = (v: unknown) => new TextEncoder().encode(JSON.stringify(v)).length;
 const loc = (origin: string, path: string) => {
   try { const u = new URL(path, origin || "http://localhost"); return { hash: "", host: u.host, hostname: u.hostname, href: origin ? u.href : path, origin: origin ? u.origin : "", pathname: u.pathname, port: u.port, protocol: u.protocol, search: "" }; }
   catch { return { hash: "", host: "", hostname: "", href: path, origin: "", pathname: path, port: "", protocol: "", search: "" }; }
@@ -36,37 +35,43 @@ export const purchaseId = (orderId: string): string => `purchase_${(/(\d+)$/.exe
 export function engineEncoder(options: EngineEncoderOptions = {}): (batch: ArchwayBatch) => EngineBody | null {
   const win = options.window ?? (typeof window === "undefined" ? undefined : window);
   const accepted = new Set<string>(ENGINE_EVENTS);
+  const enc = new TextEncoder();
+  const fits = (v: unknown, max: number) => { const s = JSON.stringify(v); return s.length * 3 <= max || enc.encode(s).length <= max; };
 
   const wire = (e: ArchwayEvent, source: string | undefined): EngineEvent | null => {
     if (e.type !== "page" && e.type !== "track") return null; // consent, identify, alias and group are not Shopify events
     const name = SHOPIFY_NAME_OF_CORE[e.type === "page" ? "page_view" : e.event_name];
     if (!name || !accepted.has(name)) return null;
     const data = REGISTRY[name].fromCore(e.properties, {});
-    if (!data || bytes(data) > MAX_DATA_BYTES) return null;
+    if (!data || !fits(data, MAX_DATA_BYTES)) return null;
     const orderId = name === "checkout_completed" ? (e.properties.order_id as string | undefined) : undefined;
     const c = e.context;
     const location = loc(options.origin ?? win?.location.origin ?? "", c.page_path);
-    const campaign = c.campaign && { source: c.campaign.source, medium: c.campaign.medium, campaign: c.campaign.name, term: c.campaign.term, content: c.campaign.content }; // the engine drops any key named `name`
+    const campaign = c.campaign && clean({ source: c.campaign.source, medium: c.campaign.medium, campaign: c.campaign.name, term: c.campaign.term, content: c.campaign.content }); // the engine drops any key named `name`
     const archway: Record<string, unknown> = {
-      v: 1, protocol: PROTOCOL_VERSION, core_event_id: e.event_id, sequence: e.sequence, user_id: e.identity.user_id, consent: e.consent, click_ids: c.click_ids, campaign,
-      client_id_source: source, is_first_order: e.properties.is_first_order,
+      ...clean({ v: 1, protocol: PROTOCOL_VERSION, core_event_id: e.event_id, sequence: e.sequence, consent: { ...e.consent }, click_ids: c.click_ids && { ...c.click_ids }, campaign, client_id_source: source, is_first_order: e.properties.is_first_order }),
+      user_id: e.identity.user_id,
     };
     const context: EngineEvent["context"] = {
       document: { characterSet: "UTF-8", location, referrer: c.referrer_origin ?? "", title: c.page_title ?? "" },
       navigator: { cookieEnabled: true, language: c.locale, languages: [c.locale], userAgent: c.user_agent },
       window: {
-        innerHeight: win?.innerHeight ?? 0, innerWidth: win?.innerWidth ?? 0, location, origin: location.origin, outerHeight: win?.outerHeight ?? 0, outerWidth: win?.outerWidth ?? 0,
+        innerHeight: win?.innerHeight ?? 0, innerWidth: win?.innerWidth ?? 0, location: { ...location }, origin: location.origin, outerHeight: win?.outerHeight ?? 0, outerWidth: win?.outerWidth ?? 0,
         pageXOffset: 0, pageYOffset: 0, screen: { height: win?.screen?.height ?? 0, width: win?.screen?.width ?? 0 }, screenX: 0, screenY: 0, scrollX: 0, scrollY: 0,
       },
       archway,
     };
     // A context over the engine's 8 KB cap would reject the event: shed the least useful parts first.
-    for (const drop of ["click_ids", "campaign", "consent"]) { if (bytes(context) <= MAX_CONTEXT_BYTES) break; delete archway[drop]; }
-    if (bytes(context) > MAX_CONTEXT_BYTES) return null;
-    return {
-      event_id: orderId ? purchaseId(orderId) : e.event_id, name, timestamp: e.occurred_at, clientId: e.identity.instance_id ?? undefined, sessionId: e.identity.session_id ?? undefined,
-      context: JSON.parse(JSON.stringify(context)) as EngineEvent["context"], data,
-    };
+    for (const drop of ["", "click_ids", "campaign", "consent"]) {
+      if (drop) delete archway[drop];
+      if (fits(context, MAX_CONTEXT_BYTES)) {
+        return {
+          event_id: orderId ? purchaseId(orderId) : e.event_id, name, timestamp: e.occurred_at, clientId: e.identity.instance_id ?? undefined, sessionId: e.identity.session_id ?? undefined,
+          context, data,
+        };
+      }
+    }
+    return null;
   };
 
   return (batch) => {
