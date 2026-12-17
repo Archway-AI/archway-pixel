@@ -215,7 +215,7 @@ export function createPixel(config: PixelConfig): Pixel {
     const block = consentBlock(last);
     const t = now();
     const s = identity.session;
-    const clickIds = block.ad_storage === "granted" ? withMetaCookies(win.document, s.clickIds, t, true, config.cookieDomain) : undefined;
+    const clickIds = block.ad_storage === "granted" && !blocked() ? withMetaCookies(win.document, s.clickIds, t, true, config.cookieDomain) : undefined;
     const event = {
       protocol_version: PROTOCOL_VERSION, event_id: opts.id ?? newId(), occurred_at: new Date(opts.occurredAt?.getTime() ?? t).toISOString(), sequence: identity.nextSequence(),
       tenant_id: config.tenantId ?? "default", source: "web", environment: config.environment ?? "production", build: config.build ?? "0",
@@ -264,6 +264,11 @@ export function createPixel(config: PixelConfig): Pixel {
   const onHide = () => { if (win.document.visibilityState === "hidden") { unloading = true; void flush().finally(() => { unloading = false; }); } };
   win.document.addEventListener("visibilitychange", onHide);
   win.addEventListener("pagehide", onHide);
+  // Another tab may have changed the answer while this one slept: read it again when the page comes back. An unchanged answer does nothing.
+  const onShow = () => { if (JSON.stringify(readConsent()) !== JSON.stringify(last)) apply(); };
+  const onVisible = () => { if (win.document.visibilityState === "visible") onShow(); };
+  win.document.addEventListener("visibilitychange", onVisible);
+  win.addEventListener("pageshow", onShow);
 
   return {
     track: ((name: string, properties: Record<string, unknown> = {}, opts?: EventOptions) => {
@@ -310,6 +315,8 @@ export function createPixel(config: PixelConfig): Pixel {
       unsubscribeConsent();
       win.document.removeEventListener("visibilitychange", onHide);
       win.removeEventListener("pagehide", onHide);
+      win.document.removeEventListener("visibilitychange", onVisible);
+      win.removeEventListener("pageshow", onShow);
       if (timer !== undefined) clearTimeout(timer);
       queue.length = 0;
       held = [];

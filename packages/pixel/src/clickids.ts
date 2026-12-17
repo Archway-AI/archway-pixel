@@ -84,6 +84,7 @@ export function parseCampaign(search: string): Campaign {
       const v = q.get(k), to = k.endsWith("adid") ? "ad_id" : k;
       if (v && !out[to] && AD_ID.test(v)) out[to] = v;
     }
+    if (out.placement && Object.keys(out).length === 1) delete out.placement; // a placement alone is an internal link, not a campaign
   }
   return out;
 }

@@ -95,7 +95,7 @@ export function createIdentity(o: { doc: Document; now: () => number; sessionMs:
       ? kept({ id: v.id, last: v.last, seq: Number.isSafeInteger(v.seq) && (v.seq as number) >= 0 ? v.seq as number : 0, clickIds: readIds(v.clickIds), touches: Array.isArray(v.touches) ? v.touches.flatMap(readTouch) : [] }) : null; // an old session has no touches
   };
   const read = (): string | null | undefined => { try { const s = storage(); return s ? s.getItem(KEY) : undefined; } catch { return undefined; } }; // undefined: storage does not work
-  const current = () => rec.touches.findLast((t) => t.sid === rec.id) ?? null;
+  const current = () => rec.touches.filter((t) => t.sid === rec.id).pop() ?? null;
   /** The one matching rule. A touch without parameters is the session's current touch, if it has one. A touch with a click id is an existing touch when any touch of the session has the same campaign and the same
    *  click ids. A touch with parameters but no click id (the URL was cleaned, or marketing is not allowed) is one when any touch has the same campaign, whatever click ids that touch has. An existing touch
    *  is returned and nothing changes; otherwise the touch is inserted, last, and returned. */
@@ -129,10 +129,12 @@ export function createIdentity(o: { doc: Document; now: () => number; sessionMs:
       load();
       const ids = persisted && !keepClickIds ? {} : a.clickIds; // a denied answer captures nothing
       if (samePage && rec.touches.some((t) => t.sid === rec.id && t.id === madeId)) {
-        rec = { ...rec, clickIds: { ...rec.clickIds, ...ids }, touches: rec.touches.map((t) => (t.id === madeId ? { ...t, click_ids: { ...t.click_ids, ...ids } } : t)) };
+        // Only the current touch updates the session-wide set: an older tab saving consent again must not put its ids back over a newer touch's.
+        rec = { ...rec, clickIds: current()!.id === madeId ? { ...rec.clickIds, ...ids } : rec.clickIds, touches: rec.touches.map((t) => (t.id === madeId ? { ...t, click_ids: { ...t.click_ids, ...ids } } : t)) };
       } else {
         const t = { id: newId(), sid: rec.id, at: new Date(o.now()).toISOString(), landing_path: o.doc.location.pathname, referrer_origin: referrer(), campaign: a.campaign, click_ids: ids };
-        if (place(t) !== t) return; // an existing touch: nothing changes
+        const hit = place(t);
+        if (hit !== t) { if (hit.id !== madeId) madeId = ""; return; } // an existing touch: nothing changes, and this URL is not the one that made `madeId`
         madeId = t.id;
         rec = { ...rec, clickIds: { ...rec.clickIds, ...ids } };
       }
@@ -150,13 +152,13 @@ export function createIdentity(o: { doc: Document; now: () => number; sessionMs:
       let move = (e: ArchwayEvent) => e;
       if (persisted) { load(); keepClickIds = marketing; } // what was stored under a denial is stripped on load, before the flag changes
       else {
-        const mem = rec, stored = parse(read() ?? null);
-        persisted = true; keepClickIds = marketing;
+        const mem = rec, text = read(), stored = parse(text ?? null);
+        persisted = true; keepClickIds = marketing; lastText = text; // a save that fails leaves the record as read: what the page holds is not read over
         if (stored && Math.abs(o.now() - stored.last) < o.sessionMs) {
           // The page's touches go through the same rule as a live URL.
           rec = keepClickIds ? stored : strip(stored);
           const to = new Map<string, Stored>();
-          for (const m of mem.touches) to.set(m.id, place(keepClickIds ? m : bare(m)));
+          for (const m of mem.touches.filter((t) => t.sid === mem.id)) to.set(m.id, place(keepClickIds ? m : bare(m))); // the current memory session only
           rec = { ...rec, seq: rec.seq + mem.seq, last: o.now(), clickIds: { ...rec.clickIds, ...mem.clickIds } };
           move = (e) => {
             const k = e.context.touch && to.get(e.context.touch.id);
@@ -169,7 +171,7 @@ export function createIdentity(o: { doc: Document; now: () => number; sessionMs:
       if (existing) { clientId = existing; source = "cookie"; }
       else { writeCookie(o.doc, CID_COOKIE, clientId, { maxAge: CID_MAX_AGE, domain: o.cookieDomain }); source = "created"; }
       save();
-      return move;
+      return (e) => { const m = move(e); return m.identity.instance_id === clientId ? m : { ...m, identity: { ...m.identity, instance_id: clientId } }; }; // one session holds one client id
     },
   };
 }
