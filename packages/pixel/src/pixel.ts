@@ -228,9 +228,12 @@ export function createPixel(config: PixelConfig): Pixel {
       consent: block, properties,
     } as ArchwayEvent;
     emit(event);
-    if (!sendable() && !blocked()) { held.push(event); while (held.length > maxQueue) held.shift(); } // the answer is unknown: gated subscribers hear it when it is
+    // A subscriber may have changed the answer inside emit(): look again. Analytics withdrawn: nothing is queued. Marketing withdrawn: the queued copy loses its click ids.
+    const kept = marketing() ? event : noClicks(event);
+    if (kept !== event) markMoved(kept, event);
+    if (!sendable() && !blocked()) { held.push(kept); while (held.length > maxQueue) held.shift(); } // the answer is unknown: gated subscribers hear it when it is
     if (!blocked()) {
-      queue.push(event);
+      queue.push(kept);
       while (queue.length > maxQueue) queue.shift();
       schedule();
     }
@@ -243,6 +246,7 @@ export function createPixel(config: PixelConfig): Pixel {
     const key = JSON.stringify([last.decided, last.categories, last.region]);
     const changed = lastKey !== "" && key !== lastKey; // the first read is the starting point, not a change
     lastKey = key;
+    if (!last.decided) identity.suspend(); // unknown again: nothing more is stored; queued events wait, and the stored record is left as it is
     if (blocked()) { withdrawals++; clickLoss++; queue.length = 0; held = []; identity.forget(); return; }
     if (sendable()) {
       if (!marketing()) clickLoss++;

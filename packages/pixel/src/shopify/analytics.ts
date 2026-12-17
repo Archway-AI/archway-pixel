@@ -86,7 +86,11 @@ export function createShopifyAnalytics(pixel: Pixel, options: ShopifyAnalyticsOp
     if (!need()) return;
     const key = firstObject(e); // an event that moved to another session is still the one translated
     if (!translated.has(key)) { let t: ShopifyEvent | null = null; try { t = translate(e); } catch { /* an event the translation cannot take (a bad payload) reaches no Shopify subscriber, and nothing else */ } translated.set(key, t); }
-    const event = translated.get(key);
+    let event = translated.get(key);
+    if (event && key !== e) { // the event moved to another session: one event id carries the values the core event carries
+      event = { ...event, clientId: e.identity.instance_id ?? pixel.clientId, ...("type" in event ? { seq: e.sequence } : {}) } as ShopifyEvent;
+      translated.set(key, event);
+    }
     if (event) dispatch(event, subscribers);
   };
   // The core applies consent: it calls the first listener for every event, and the second only while analytics is allowed (and replays what was held).

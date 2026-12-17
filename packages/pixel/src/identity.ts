@@ -43,6 +43,8 @@ export type Identity = {
   /** Analytics is allowed. The first call reads the stored session: this page's touches are replayed into it, and the returned function moves an event this page captured before the answer to it (a new event object:
    *  its session, sequence after the stored ones, and kept touch). Later calls only apply a change of `marketing`. Click ids are kept only while it is true; allowing it after a denial first removes what is stored. */
   persist(marketing: boolean): (event: ArchwayEvent) => ArchwayEvent;
+  /** The answer is unknown again: stop writing at once. The stored record is left as it is, and the page carries on in a new session in memory until the answer is known. */
+  suspend(): void;
   /** The visitor withdrew analytics: stop writing, remove the stored record, `_archway_cid` (unless the server marked it as its own) and `_fbc`/`_fbp`, whichever page wrote them. Touches and click ids leave memory too. */
   forget(): void;
 };
@@ -63,8 +65,11 @@ const readCampaign = (v: unknown): Campaign => parseCampaign(query(v, (k) => (/^
 const readTouch = (v: unknown): Stored[] => {
   const t = obj(v);
   return okId(t.id) && okId(t.sid) && typeof t.landing_path === "string" && typeof t.at === "string" && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(t.at) && Number.isFinite(Date.parse(t.at))
-    ? [{ id: t.id, sid: t.sid, at: t.at, landing_path: t.landing_path, referrer_origin: typeof t.referrer_origin === "string" ? t.referrer_origin : null, campaign: readCampaign(t.campaign), click_ids: readIds(t.click_ids) }] : [];
+    ? [{ id: t.id, sid: t.sid, at: t.at, landing_path: safePath(t.landing_path), referrer_origin: typeof t.referrer_origin === "string" ? t.referrer_origin : null, campaign: readCampaign(t.campaign), click_ids: readIds(t.click_ids) }] : [];
 };
+/** A landing path that can hold a secret (a password reset, an order or checkout token, a cart key) is kept only up to its account, orders, checkouts or cart segment, after an optional locale and shop number. */
+const SECRET_PATH = /^(?:\/(?:[a-z]{2}(?:-[a-z]{2,4})?|\d+)){0,2}\/(?:account|orders|checkouts|cart)(?=\/|$)/i;
+const safePath = (path: string) => SECRET_PATH.exec(path)?.[0] ?? path;
 /** The touch as an event carries it: the touch's own fields, and its campaign when it has one. */
 export const eventTouch = (t: Touch | null): Pick<EventContext, "campaign" | "touch"> => (t ? { campaign: has(t.campaign) ? t.campaign : undefined, touch: { id: t.id, at: t.at, landing_path: t.landing_path, referrer_origin: t.referrer_origin } } : {});
 
@@ -105,7 +110,9 @@ export function createIdentity(o: { doc: Document; now: () => number; sessionMs:
     if (!hit) rec = { ...rec, touches: [...rec.touches, { ...t, sid: rec.id }] };
     return hit ?? t;
   };
-  const save = () => { if (persisted) try { const text = JSON.stringify(rec = kept(rec)); storage()!.setItem(KEY, text); lastText = text; wrote = true; } catch { /* storage full or blocked: the record stays in memory */ } };
+  const save = () => { if (persisted) try { const text = JSON.stringify(rec = kept(rec)); storage()!.setItem(KEY, text); lastText = text; wrote = true; } catch { // storage full or blocked: the record stays in memory. Without marketing, a record that still holds click ids is removed, so withdrawn ones never survive.
+    if (!keepClickIds) try { storage()?.removeItem(KEY); lastText = null; } catch { /* nothing more can be done */ }
+  } };
   /** Reads the record in storage as the truth. Gone after a write of ours (another tab withdrew, or the visitor cleared it): a fresh session with no touches, never the old ones written back. */
   const load = () => {
     const text = persisted ? read() : undefined;
@@ -132,15 +139,20 @@ export function createIdentity(o: { doc: Document; now: () => number; sessionMs:
         // Only the current touch updates the session-wide set: an older tab saving consent again must not put its ids back over a newer touch's.
         rec = { ...rec, clickIds: current()!.id === madeId ? { ...rec.clickIds, ...ids } : rec.clickIds, touches: rec.touches.map((t) => (t.id === madeId ? { ...t, click_ids: { ...t.click_ids, ...ids } } : t)) };
       } else {
-        const t = { id: newId(), sid: rec.id, at: new Date(o.now()).toISOString(), landing_path: o.doc.location.pathname, referrer_origin: referrer(), campaign: a.campaign, click_ids: ids };
-        const hit = place(t);
-        if (hit !== t) { if (hit.id !== madeId) madeId = ""; return; } // an existing touch: nothing changes, and this URL is not the one that made `madeId`
+        const t = { id: newId(), sid: rec.id, at: new Date(o.now()).toISOString(), landing_path: safePath(o.doc.location.pathname), referrer_origin: referrer(), campaign: a.campaign, click_ids: ids };
+        madeId = ""; // a different URL: the touch an earlier URL made is no longer this page's
+        if (place(t) !== t) return; // an existing touch: nothing changes
         madeId = t.id;
         rec = { ...rec, clickIds: { ...rec.clickIds, ...ids } };
       }
       save();
     },
     nextSequence() { load(); rec = { ...rec, seq: rec.seq + 1, last: o.now() }; save(); return rec.seq; },
+    suspend() {
+      if (!persisted) return;
+      persisted = false; keepClickIds = false; wrote = false; lastText = undefined; madeId = "";
+      rec = fresh();
+    },
     forget() {
       persisted = false; keepClickIds = false; wrote = false; lastText = undefined;
       rec = { ...rec, clickIds: {}, touches: [] };
@@ -158,8 +170,9 @@ export function createIdentity(o: { doc: Document; now: () => number; sessionMs:
           // The page's touches go through the same rule as a live URL.
           rec = keepClickIds ? stored : strip(stored);
           const to = new Map<string, Stored>();
-          for (const m of mem.touches.filter((t) => t.sid === mem.id)) to.set(m.id, place(keepClickIds ? m : bare(m))); // the current memory session only
-          rec = { ...rec, seq: rec.seq + mem.seq, last: o.now(), clickIds: { ...rec.clickIds, ...mem.clickIds } };
+          let add: ClickIds = {}; // click ids join the session set only from the touches the replay inserts
+          for (const m of mem.touches.filter((t) => t.sid === mem.id)) { const c = keepClickIds ? m : bare(m), h = place(c); to.set(m.id, h); if (h === c) add = { ...add, ...c.click_ids }; } // the current memory session only
+          rec = { ...rec, seq: rec.seq + mem.seq, last: o.now(), clickIds: { ...rec.clickIds, ...add } };
           move = (e) => {
             const k = e.context.touch && to.get(e.context.touch.id);
             return e.identity.session_id !== mem.id ? e : { ...e, identity: { ...e.identity, session_id: rec.id }, sequence: stored.seq + e.sequence, context: { ...e.context, ...(k ? eventTouch(k) : {}) } };
