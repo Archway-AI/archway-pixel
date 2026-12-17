@@ -24,6 +24,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - The campaign is no longer merged field by field across a session: a new touch replaces it whole. A session stored before this change keeps its click ids but not its old UTM block.
 - Size budgets of `@archwayai/pixel` raised (see `scripts/size-budget.mjs`).
 
+### Fixed
+- `@archwayai/cmp`: a refusal made under another policy revision is no longer lifted by a partial save. After a withdrawal under revision 1, saving only `preferences` under revision 2 keeps analytics and marketing off; only an explicit yes for a category (Accept all, or that category switched on) lifts its refusal. One rule, `withRefusals`, serves the save, the derived state and the merge of refusals.
+- `@archwayai/cmp`: the reopened banner shows the categories that apply now (a refusal of another revision, and a Global Privacy Control objection, are off), not the stored choice.
+- `@archwayai/cmp`: Google Consent Mode gets an `update` on a fresh page whenever the effective categories differ from the defaults, also when no choice was saved under this revision. It is still sent once per change.
+- `@archwayai/cmp`: loading a new revision with Global Privacy Control on no longer erases an earlier refusal when the objection's time is refreshed in the cookie.
+- `@archwayai/pixel`: a replay of held events asks the answer before every subscriber that waited for consent, so one that comes after a callback that withdrew analytics hears nothing. The test that expected that delivery (`touches-consent.test.ts`, replay) is corrected.
+- `@archwayai/pixel`: `pixel.consent` reads the answer again, so the Shopify layer's fallback delivery of an event the core does not take (a checkout with no order id) no longer reaches a subscriber after another tab withdrew analytics.
+
 ## [3.1.1] - 2026-12-14 (`@archwayai/pixel`)
 
 ### Changed

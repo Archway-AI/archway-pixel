@@ -11,7 +11,7 @@ import { resolveRegion, ruleForRegion } from "./region.ts";
 import type { RegionOverrides } from "./region.ts";
 import { headlessFields, installCustomerPrivacy, toShopifyConsent, visitorConsentDetail } from "./shopify.ts";
 import type { HeadlessFields, NativeCustomerPrivacy, SetTrackingConsentInput } from "./shopify.ts";
-import { deriveState } from "./state.ts";
+import { deriveState, withRefusals } from "./state.ts";
 import type { ConsentState } from "./state.ts";
 import { ALL, CATEGORIES, NONE } from "./types.ts";
 import type { Categories, Category, ConsentAction, ConsentSource } from "./types.ts";
@@ -112,13 +112,13 @@ export function createCmp(config: CmpConfig = {}, win: Window = window, extraPlu
   };
   /** What a cookie of another policy revision can still say: a refusal. Its grants do not count under this revision. */
   const refusals = (other: StoredConsent | null, held: Categories | null): Categories | null => {
-    if (!other?.c) return held;
-    const o = unpackCategories(other.c);
-    return held ? { analytics: held.analytics && o.analytics, marketing: held.marketing && o.marketing, preferences: held.preferences && o.preferences, saleOfData: held.saleOfData && o.saleOfData } : o;
+    return other?.c ? withRefusals(unpackCategories(other.c), held) : held;
   };
   let refused: Categories | null = null; // refusals read from a cookie of another revision, kept until the visitor answers under this one
+  let carriedFrom: StoredConsent | null = null; // that cookie: a write that holds no answer of this revision keeps its refusals
   const resolve = (stored: StoredConsent | null, other: StoredConsent | null, gpc: boolean, held?: ConsentState): ConsentState => {
     refused = stored ? null : refusals(other, refused);
+    carriedFrom = stored ? null : other?.c ? other : carriedFrom;
     if (!stored && held) return deriveState({ ...held, refused, gpc });
     const choice = stored ? carried(stored) : null;
     return deriveState({ rule, region, choice, refused, unset: choice ? unpackUnset(stored?.u) : [], gpc, policyRevision, source: choice ? "cookie" : "default", action: choice ? "load" : null, updatedAt: choice ? stored!.t : null });
@@ -131,7 +131,8 @@ export function createCmp(config: CmpConfig = {}, win: Window = window, extraPlu
   let syncing = false;
 
   const persist = () => guard("cookie write", () => {
-    const value: StoredConsent = { v: 1, rev: policyRevision, c: state.choice ? packCategories(state.choice) : null, rg: state.regionCode, rl: rule.id, t: state.updatedAt ?? now(), act: state.action ?? "load" };
+    // With no answer of this revision, the cookie keeps the refusal of the revision that gave it: a new GPC time must not erase it.
+    const value: StoredConsent = !state.choice && refused && carriedFrom ? { ...carriedFrom, c: packCategories(refused) } : { v: 1, rev: policyRevision, c: state.choice ? packCategories(state.choice) : null, rg: state.regionCode, rl: rule.id, t: state.updatedAt ?? now(), act: state.action ?? "load" };
     const u = packUnset(state.unset);
     if (u) value.u = u;
     if (gpcAt !== undefined) value.gpc = gpcAt;
@@ -216,7 +217,7 @@ export function createCmp(config: CmpConfig = {}, win: Window = window, extraPlu
     rejectAll: (opts) => guard("rejectAll", () => apply(NONE, "reject_all", opts), undefined),
     save: (categories, opts = {}) => guard("save", () => {
       sync(); // a partial save builds on the answer as it is now, not as this instance last saw it
-      const base = state.choice ?? state.rule.defaults; // before a choice, what applies is the region's default (all on where opt-out), not "off"
+      const base = withRefusals(state.choice ?? state.rule.defaults, refused); // before a choice, what applies is the region's default (all on where opt-out), not "off"; a refusal of another revision stays unless this call says yes
       const next: Categories = { analytics: categories.analytics ?? base.analytics, marketing: categories.marketing ?? base.marketing, preferences: categories.preferences ?? base.preferences, saleOfData: categories.saleOfData ?? base.saleOfData };
       const before = state.choice ? state.unset : CATEGORIES; // with no choice yet, nothing has been specified
       const unset = before.filter((c) => categories[c] === undefined);

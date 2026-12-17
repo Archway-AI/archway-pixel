@@ -188,7 +188,7 @@ export function createPixel(config: PixelConfig): Pixel {
     let heard = event; // a listener may withdraw consent: the answer is checked before each one, and a later one gets what the answer allows
     for (const key of new Set([event.event_name, "all_events"])) {
       for (const l of [...(listeners.get(key) ?? [])]) {
-        if (late ? l.exempt : !l.exempt && !sendable()) continue;
+        if (l.exempt ? late : !sendable()) continue; // a replay is for the ones that waited; every one of them, however late in the list, is asked again
         if (!marketing() && heard.context.click_ids) { heard = noClicks(heard); markMoved(heard, event); }
         try { l.fn(heard); } catch (error) { queueMicrotask(() => { throw error; }); } // one subscriber's mistake stops neither the others nor the send
       }
@@ -315,7 +315,7 @@ export function createPixel(config: PixelConfig): Pixel {
       return () => { if (set.delete(entry)) listenerCount -= 1; };
     },
     flush,
-    get consent() { return last; },
+    get consent() { sync(); return last; }, // the answer now: another tab may have changed it since the last event
     get clientId() { return identity.clientId; },
     get clientIdSource() { return identity.clientIdSource; },
     get sessionId() { return identity.session.id; },

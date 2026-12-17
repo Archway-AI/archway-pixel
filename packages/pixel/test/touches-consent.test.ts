@@ -4,7 +4,7 @@ import type { ArchwayBatch, ArchwayEvent, ConsentSnapshot, Pixel } from "../src/
 import { safePath } from "../src/identity.ts";
 import { createShopifyAnalytics } from "../src/shopify/analytics.ts";
 import type { ShopifyEvent } from "../src/shopify/types.ts";
-import { hat } from "./support/shopify-fixtures.ts";
+import { checkout as checkoutFixture, hat } from "./support/shopify-fixtures.ts";
 
 const T0 = 1_700_000_000_000;
 let n = 0;
@@ -89,15 +89,49 @@ describe("a subscriber that withdraws consent", () => {
     const p = make({ consent });
     const a = createShopifyAnalytics(p);
     const coreHeard: string[] = [], shopHeard: string[] = [], shopLater: string[] = [];
+    // The Shopify layer subscribed first, so its first callback withdraws before the core subscriber below is called. That subscriber waited for consent and must not hear the event.
     p.subscribe("all_events", (e) => { coreHeard.push(e.event_id); consent.set(noAnalytics); });
     void a.subscribe("all_events", (e) => { shopHeard.push((e as ShopifyEvent).id); consent.set(noAnalytics); });
     void a.subscribe("all_events", (e) => shopLater.push((e as ShopifyEvent).id));
     a.publish("product_viewed", { productVariant: hat });
     a.publish("product_viewed", { productVariant: hat });
     consent.set(yes);
-    expect(coreHeard).toHaveLength(1);
     expect(shopHeard).toHaveLength(1);
     expect(shopLater).toHaveLength(0); // the first callback withdrew before this one
+    expect(coreHeard).toHaveLength(0); // a core subscriber called after that withdrawal hears nothing either
+    a.destroy();
+  });
+
+  it("a replay gives a later core subscriber nothing once an earlier one withdrew analytics", () => {
+    const consent = manualConsent(unknown);
+    const p = make({ consent });
+    const first: string[] = [], later: string[] = [], exempt: string[] = [];
+    p.subscribe("all_events", (e) => { first.push(e.event_id); consent.set(noAnalytics); });
+    p.subscribe("all_events", (e) => later.push(e.event_id));
+    p.subscribe("all_events", (e) => exempt.push(e.event_id), { consentExempt: true });
+    p.page();
+    p.page();
+    consent.set(yes);
+    expect(first).toHaveLength(1);
+    expect(later).toHaveLength(0);
+    expect(exempt.length).toBeGreaterThanOrEqual(2); // it heard each event when it happened
+  });
+});
+
+describe("a Shopify checkout with no order id", () => {
+  it("reaches a gated subscriber only while analytics is allowed, as the answer is now", () => {
+    const s = quiet(yes);
+    const p = make({ consent: s });
+    const a = createShopifyAnalytics(p);
+    const gated: string[] = [], exempt: string[] = [];
+    void a.subscribe("checkout_completed", (e) => gated.push((e as ShopifyEvent).id));
+    void a.subscribe("checkout_completed", (e) => exempt.push((e as ShopifyEvent).id), { consentExempt: true });
+    a.publish("checkout_completed", { checkout: checkoutFixture });
+    expect(gated).toHaveLength(1);
+    s.snap = noAnalytics; // another tab withdrew; nothing told this one
+    a.publish("checkout_completed", { checkout: checkoutFixture });
+    expect(gated).toHaveLength(1);
+    expect(exempt).toHaveLength(2);
     a.destroy();
   });
 });
