@@ -4,6 +4,8 @@
 //   pixel core    iife (script build)            5652 B -> 5888 B      pixel core    esm (import { init })          5556 B -> 5824 B
 //   pixel shopify iife (core + Shopify layer)   10550 B -> 10880 B     pixel shopify esm (import { initShopify })   9573 B -> 9856 B
 //   cmp           iife (script build)           11117 B -> 11456 B
+// 2026-12-17 (atomic touches and ad ids): the four pixel rows measure 7232, 7144, 12293 and 11297 B, from 5879, 5791, 10851 and 9849 B before (one stored record for the session and its touches,
+//   one matching rule, events moved as new objects). Budgets are 7232, 7168, 12352 and 11328 B: each the measured size rounded up to the next 64 B step. The cmp row is unchanged.
 // The ESM rows bundle the built package (dist/) with esbuild, tree-shaken and minified, the way an app that imports one function pays for it.
 import { build } from "esbuild";
 import { readFileSync } from "node:fs";
@@ -15,10 +17,10 @@ const name = JSON.parse(readFileSync("package.json", "utf8")).name;
 
 const rows = {
   "@archwayai/pixel": async () => [
-    { group: "core", label: "iife (plain <script>)", budget: 5888, bytes: gzip(readFileSync("dist/archway-pixel.global.js")) },
-    { group: "core", label: "esm (import { init })", budget: 5824, bytes: gzip(await esm('export { init } from "./dist/index.js";')) },
-    { group: "shopify", label: "iife (plain <script>, core + Shopify layer)", budget: 10880, bytes: gzip(readFileSync("dist/archway-pixel-shopify.global.js")) },
-    { group: "shopify", label: "esm (import { initShopify })", budget: 9856, bytes: gzip(await esm('export { initShopify } from "./dist/shopify/index.js";')) },
+    { group: "core", label: "iife (plain <script>)", budget: 7232, bytes: gzip(readFileSync("dist/archway-pixel.global.js")) },
+    { group: "core", label: "esm (import { init })", budget: 7168, bytes: gzip(await esm('export { init } from "./dist/index.js";')) },
+    { group: "shopify", label: "iife (plain <script>, core + Shopify layer)", budget: 12352, bytes: gzip(readFileSync("dist/archway-pixel-shopify.global.js")) },
+    { group: "shopify", label: "esm (import { initShopify })", budget: 11328, bytes: gzip(await esm('export { initShopify } from "./dist/shopify/index.js";')) },
   ],
   "@archwayai/cmp": async () => [
     { group: "cmp", label: "iife (plain <script>)", budget: 11456, bytes: gzip(readFileSync("dist/archway-cmp.global.js")) },
