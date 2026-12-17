@@ -30,6 +30,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - `@archwayai/cmp`: Google Consent Mode gets an `update` on a fresh page whenever the effective categories differ from the defaults, also when no choice was saved under this revision. It is still sent once per change.
 - `@archwayai/cmp`: loading a new revision with Global Privacy Control on no longer erases an earlier refusal when the objection's time is refreshed in the cookie.
 - `@archwayai/pixel`: a replay of held events asks the answer before every subscriber that waited for consent, so one that comes after a callback that withdrew analytics hears nothing. The test that expected that delivery (`touches-consent.test.ts`, replay) is corrected.
+- `@archwayai/pixel/shopify`: a custom pixel starts once, also when the read of the answer itself finds a yes that another tab saved.
 - `@archwayai/pixel`: `pixel.consent` reads the answer again, so the Shopify layer's fallback delivery of an event the core does not take (a checkout with no order id) no longer reaches a subscriber after another tab withdrew analytics.
 
 ## [3.1.1] - 2026-12-14 (`@archwayai/pixel`)

@@ -90,7 +90,7 @@ export function runCustomPixel(pixel: string | ((api: CustomPixelApi) => unknown
   };
 
   const start = () => {
-    if (started || !ok()) return;
+    if (!ok() || started) return; // ok() first: it reads the answer again, and a change it finds is announced at once, which can start the pixel from inside this call
     started = true;
     try {
       if (typeof pixel === "function") void Promise.resolve(pixel(api)).catch(fail);
