@@ -32,6 +32,13 @@ const loc = (origin: string, path: string) => {
 /** `purchase_<order id>`: the engine's id for a purchase, shared with the server's report of the same order. A gid keeps its numeric tail (the id may not hold a slash). */
 export const purchaseId = (orderId: string): string => `purchase_${(/(\d+)$/.exec(orderId)?.[1] ?? orderId.replace(/[^A-Za-z0-9_.:-]/g, "_")).slice(0, 100)}`;
 
+/** The keys of `o` named in `map`, under their new names; undefined when none is set. */
+const part = (o: object | undefined, map: Record<string, string>): Record<string, unknown> | undefined => {
+  const out: Record<string, unknown> = {};
+  for (const k in map) { const v = (o as Record<string, unknown> | undefined)?.[k]; if (v != null) out[map[k]!] = v; }
+  return Object.keys(out).length ? out : undefined;
+};
+
 export function engineEncoder(options: EngineEncoderOptions = {}): (batch: ArchwayBatch) => EngineBody | null {
   const win = options.window ?? (typeof window === "undefined" ? undefined : window);
   const accepted = new Set<string>(ENGINE_EVENTS);
@@ -47,9 +54,10 @@ export function engineEncoder(options: EngineEncoderOptions = {}): (batch: Archw
     const orderId = name === "checkout_completed" ? (e.properties.order_id as string | undefined) : undefined;
     const c = e.context;
     const location = loc(options.origin ?? win?.location.origin ?? "", c.page_path);
-    const campaign = c.campaign && clean({ source: c.campaign.source, medium: c.campaign.medium, campaign: c.campaign.name, term: c.campaign.term, content: c.campaign.content }); // the engine drops any key named `name`
+    const campaign = part(c.campaign, { source: "source", medium: "medium", name: "campaign", term: "term", content: "content" }); // the engine drops any key named `name`
+    const ad = part(c.campaign, { utm_id: "utm_id", ad_id: "ad_id", adset_id: "adset_id", campaign_id: "campaign_id", placement: "placement" });
     const archway: Record<string, unknown> = {
-      ...clean({ v: 1, protocol: PROTOCOL_VERSION, core_event_id: e.event_id, sequence: e.sequence, consent: { ...e.consent }, click_ids: c.click_ids && { ...c.click_ids }, campaign, client_id_source: source, is_first_order: e.properties.is_first_order }),
+      ...clean({ v: 1, protocol: PROTOCOL_VERSION, core_event_id: e.event_id, sequence: e.sequence, consent: { ...e.consent }, click_ids: c.click_ids && { ...c.click_ids }, campaign, touch: c.touch && { ...c.touch }, ad, client_id_source: source, is_first_order: e.properties.is_first_order }),
       user_id: e.identity.user_id,
     };
     const context: EngineEvent["context"] = {
@@ -61,8 +69,8 @@ export function engineEncoder(options: EngineEncoderOptions = {}): (batch: Archw
       },
       archway,
     };
-    // A context over the engine's 8 KB cap would reject the event: shed the least useful parts first.
-    for (const drop of ["", "click_ids", "campaign", "consent"]) {
+    // A context over the engine's 8 KB cap would reject the event: shed the least useful parts first. The consent block goes last: the touch and the ad fields never travel without it.
+    for (const drop of ["", "click_ids", "campaign", "touch", "ad", "consent"]) {
       if (drop) delete archway[drop];
       if (fits(context, MAX_CONTEXT_BYTES)) {
         return {

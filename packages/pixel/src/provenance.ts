@@ -6,6 +6,15 @@
 const originByEvent = new WeakMap<object, object>();
 const activeOriginsByEventId = new Map<string, object>();
 
+const movedFrom = new WeakMap<object, object>();
+
+/** An event that moved to another session is a new object; it stays the same event to what keyed things by the old one (the Shopify layer's translations, an inbound origin). */
+export function markMoved(to: object, from: object): void {
+  movedFrom.set(to, movedFrom.get(from) ?? from);
+}
+
+export const firstObject = <T extends object>(event: T): T => (movedFrom.get(event) as T | undefined) ?? event;
+
 export function pushActiveOrigin(layer: object, eventId: string): void {
   activeOriginsByEventId.set(eventId, layer);
 }
@@ -20,7 +29,7 @@ export function setEventOrigin(event: object, layer: object): void {
 
 export function getEventOrigin(event: { readonly event_id?: string }): object | undefined {
   if (!event || typeof event !== "object") return undefined;
-  const recorded = originByEvent.get(event);
+  const recorded = originByEvent.get(firstObject(event));
   if (recorded) return recorded;
   if (typeof event.event_id === "string") {
     return activeOriginsByEventId.get(event.event_id);

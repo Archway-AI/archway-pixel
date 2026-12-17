@@ -26,12 +26,17 @@ export type ConsentState = {
   updatedAt: number | null;
 };
 
-export function deriveState(input: { rule: RegionRule; region: Region | null; choice: Categories | null; unset?: readonly Category[]; gpc: boolean; policyRevision: string; source: ConsentSource; action: ConsentAction | null; updatedAt: number | null }): ConsentState {
-  const categories = applyGpc(input.choice ?? input.rule.defaults, input.gpc);
+/** The one rule for a refusal that outlives its revision: a category refused there stays off, whatever the choice or the defaults say. Only an explicit yes under this revision lifts it. */
+export const withRefusals = (base: Categories, refused: Categories | null | undefined): Categories => (refused ? { analytics: base.analytics && refused.analytics, marketing: base.marketing && refused.marketing, preferences: base.preferences && refused.preferences, saleOfData: base.saleOfData && refused.saleOfData } : base);
+
+export function deriveState(input: { /** Categories refused in a cookie of another policy revision: they stay off whatever the choice or the defaults say. */ refused?: Categories | null; rule: RegionRule; region: Region | null; choice: Categories | null; unset?: readonly Category[]; gpc: boolean; policyRevision: string; source: ConsentSource; action: ConsentAction | null; updatedAt: number | null }): ConsentState {
+  const { refused, ...rest } = input;
+  const base = input.choice ?? input.rule.defaults;
+  const categories = applyGpc(withRefusals(base, refused), input.gpc);
   const unset = input.choice ? (input.unset ?? []) : [];
   // Where consent is opt-in, the answer is known once analytics is specified: a choice that only sets sale_of_data leaves the question open.
   const decided = input.rule.model === "opt-out" || (input.choice !== null && !unset.includes("analytics"));
-  return Object.freeze({ ...input, unset, categories, decided, regionCode: regionCode(input.region), consentScope: consentScope({ decided, categories, gpc: input.gpc }) });
+  return Object.freeze({ ...rest, unset, categories, decided, regionCode: regionCode(input.region), consentScope: consentScope({ decided, categories, gpc: input.gpc }) });
 }
 
 /** The pixel's `ConsentSnapshot` shape (packages/pixel/src/consent.ts). */

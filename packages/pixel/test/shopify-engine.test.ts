@@ -165,6 +165,39 @@ describe("engine encoder: context.archway and what the engine's redaction leaves
     expect(bodies[0]!.consent.marketing).toBe(false);
   });
 
+  it("sends the ad fields and the touch in context.archway, and they survive the engine's redaction", async () => {
+    history.replaceState({}, "", "/landing?utm_source=news&utm_campaign=spring&utm_id=u1&ad_id=ad1&adset_id=set1&campaign_id=c1&placement=feed");
+    start();
+    analytics.publish("page_viewed", {});
+    await pixel.flush();
+    const archway = events()[0]!.context.archway as Record<string, Record<string, string>>;
+    expect(archway.campaign).toEqual({ source: "news", campaign: "spring" });
+    expect(archway.ad).toEqual({ utm_id: "u1", ad_id: "ad1", adset_id: "set1", campaign_id: "c1", placement: "feed" });
+    expect(archway.touch).toMatchObject({ landing_path: "/landing", referrer_origin: null });
+    expect(acceptEngineBody(bodies[0])[0]!.context.archway).toMatchObject({ ad: { ad_id: "ad1" }, touch: { id: archway.touch!.id } });
+  });
+
+  it("sheds click ids, campaign, touch and ad fields, in that order, and consent last, when the context is over 8 KB", async () => {
+    const shed = ["click_ids", "campaign", "touch", "ad", "consent"];
+    const seen = new Set<string>();
+    for (let n = 800; n <= 2000; n += 10) { // a longer path squeezes the context harder
+      bodies = []; clear(); localStorage.clear();
+      history.replaceState({}, "", `/${"p".repeat(n)}?utm_source=news&utm_term=${"t".repeat(256)}&utm_content=${"c".repeat(256)}&ad_id=ad1&gclid=${"g".repeat(512)}`);
+      start();
+      analytics.publish("page_viewed", {});
+      await pixel.flush();
+      analytics?.destroy(); pixel?.destroy();
+      const e = events()[0];
+      if (!e) continue; // nothing left to shed: the event is dropped
+      expect(Buffer.byteLength(JSON.stringify(e.context))).toBeLessThanOrEqual(8 * 1024);
+      const kept = shed.filter((k) => k in (e.context.archway as object));
+      expect(kept).toEqual(shed.slice(shed.length - kept.length)); // what stays is the tail of the order
+      if (kept.length) seen.add(kept[0]!);
+      for (const k of ["touch", "ad"]) if (k in (e.context.archway as object)) expect(e.context.archway).toHaveProperty("consent"); // never without the event's own consent block
+    }
+    expect([...seen]).toEqual(expect.arrayContaining(["click_ids", "campaign", "touch", "ad", "consent"])); // the sweep reached every step
+  });
+
   it("records what the engine's redaction removes (docs/collector-gaps.md)", async () => {
     start();
     analytics.publish("checkout_completed", { checkout: completed });

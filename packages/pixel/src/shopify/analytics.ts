@@ -8,6 +8,7 @@
 // translated by the registry: a standard event when the table has a row for it, a custom event (name and properties as they are) when it has not.
 // Identify, alias, group and consent events are not Shopify customer events and are not delivered.
 import { randomId } from "../cookies.ts";
+import { firstObject } from "../provenance.ts";
 import { isEventName } from "../spec/names.ts";
 import type { ConsentSnapshot } from "../consent.ts";
 import type { Pixel, SubscribeOptions } from "../pixel.ts";
@@ -64,6 +65,7 @@ export function createShopifyAnalytics(pixel: Pixel, options: ShopifyAnalyticsOp
     if (!subscribers.size) return;
     for (const key of eventKeys(event)) {
       for (const callback of [...(subscribers.get(key) ?? [])]) {
+        if (subscribers === gated && !open()) return; // a callback may have withdrawn analytics: the rest hear nothing more
         try { (callback as (e: ShopifyEvent) => void)(event); } catch (error) { queueMicrotask(() => { throw error; }); }
       }
     }
@@ -83,8 +85,13 @@ export function createShopifyAnalytics(pixel: Pixel, options: ShopifyAnalyticsOp
   };
   const route = (subscribers: Map<string, Set<Callback>>) => (e: ArchwayEvent) => {
     if (!need()) return;
-    if (!translated.has(e)) { let t: ShopifyEvent | null = null; try { t = translate(e); } catch { /* an event the translation cannot take (a bad payload) reaches no Shopify subscriber, and nothing else */ } translated.set(e, t); }
-    const event = translated.get(e);
+    const key = firstObject(e); // an event that moved to another session is still the one translated
+    if (!translated.has(key)) { let t: ShopifyEvent | null = null; try { t = translate(e); } catch { /* an event the translation cannot take (a bad payload) reaches no Shopify subscriber, and nothing else */ } translated.set(key, t); }
+    let event = translated.get(key);
+    if (event && key !== e) { // the event moved to another session: one event id carries the values the core event carries
+      event = { ...event, clientId: e.identity.instance_id ?? pixel.clientId, ...("type" in event ? { seq: e.sequence } : {}) } as ShopifyEvent;
+      translated.set(key, event);
+    }
     if (event) dispatch(event, subscribers);
   };
   // The core applies consent: it calls the first listener for every event, and the second only while analytics is allowed (and replays what was held).
