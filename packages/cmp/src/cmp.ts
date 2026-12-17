@@ -105,10 +105,13 @@ export function createCmp(config: CmpConfig = {}, win: Window = window, extraPlu
 
   // A choice made under a different regional rule carries over into an opt-in rule only if it was a full refusal.
   // Into an opt-out rule it always carries: dropping it would restore all-granted defaults over the visitor's objections.
-  let choice: Categories | null = stored?.c ? unpackCategories(stored.c) : null;
-  if (choice && stored && stored.rl !== rule.id && rule.model === "opt-in" && !sameCategories(choice, NONE)) choice = null;
-
-  let state = deriveState({ rule, region, choice, unset: choice ? unpackUnset(stored?.u) : [], gpc: objection.active, policyRevision, source: choice ? "cookie" : "default", action: choice ? "load" : null, updatedAt: choice ? stored!.t : null });
+  const derive = (from: StoredConsent | null, gpc: boolean) => {
+    let choice: Categories | null = from?.c ? unpackCategories(from.c) : null;
+    if (choice && from && from.rl !== rule.id && rule.model === "opt-in" && !sameCategories(choice, NONE)) choice = null;
+    return deriveState({ rule, region, choice, unset: choice ? unpackUnset(from?.u) : [], gpc, policyRevision, source: choice ? "cookie" : "default", action: choice ? "load" : null, updatedAt: choice ? from!.t : null });
+  };
+  let state = derive(stored, objection.active);
+  let seen = JSON.stringify(stored); // the cookie as this instance last read or wrote it
   const listeners = new Set<(s: ConsentState) => void>();
   let shopifyInstall: ReturnType<typeof installCustomerPrivacy> | undefined;
   let forwarding = false;
@@ -119,6 +122,15 @@ export function createCmp(config: CmpConfig = {}, win: Window = window, extraPlu
     if (u) value.u = u;
     if (gpcAt !== undefined) value.gpc = gpcAt;
     writeConsentCookie(doc, value, cookieOpts);
+    seen = JSON.stringify(readStored());
+  }, undefined);
+  const readStored = () => readConsentCookieAndGpc(doc, { policyRevision, now: now(), name: cookieOpts.name, maxAgeDays: cookieOpts.maxAgeDays }).stored;
+  /** Another instance (another tab of the shop, or a page restored from the back/forward cache) may have saved a different answer to the shared cookie: read it before answering. */
+  const refresh = () => guard("cookie refresh", () => {
+    const now = readStored();
+    if (JSON.stringify(now) === seen) return;
+    seen = JSON.stringify(now);
+    state = derive(now, state.gpc);
   }, undefined);
 
   const dispatch = (name: string, detail: unknown) => guard(`event ${name}`, () => { doc?.dispatchEvent(new CustomEvent(name, { detail })); }, undefined);
@@ -168,11 +180,12 @@ export function createCmp(config: CmpConfig = {}, win: Window = window, extraPlu
 
   const cmp: Cmp = {
     config,
-    getState: () => state,
+    getState: () => { refresh(); return state; },
     subscribe(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
     acceptAll: (opts) => guard("acceptAll", () => apply(ALL, "accept_all", opts), undefined),
     rejectAll: (opts) => guard("rejectAll", () => apply(NONE, "reject_all", opts), undefined),
     save: (categories, opts = {}) => guard("save", () => {
+      refresh(); // a partial save builds on the answer as it is now, not as this instance last saw it
       const base = state.choice ?? state.rule.defaults; // before a choice, what applies is the region's default (all on where opt-out), not "off"
       const next: Categories = { analytics: categories.analytics ?? base.analytics, marketing: categories.marketing ?? base.marketing, preferences: categories.preferences ?? base.preferences, saleOfData: categories.saleOfData ?? base.saleOfData };
       const before = state.choice ? state.unset : CATEGORIES; // with no choice yet, nothing has been specified
@@ -186,7 +199,7 @@ export function createCmp(config: CmpConfig = {}, win: Window = window, extraPlu
 
   if (config.shopify?.install !== false) {
     shopifyInstall = guard("shopify install", () => installCustomerPrivacy(win, {
-      state: () => state,
+      state: () => cmp.getState(),
       setTrackingConsent(input: SetTrackingConsentInput) {
         const pick = (v: unknown) => (typeof v === "boolean" ? v : undefined);
         cmp.save({ analytics: pick(input.analytics), marketing: pick(input.marketing), preferences: pick(input.preferences), saleOfData: pick(input.sale_of_data) }, { source: "api", headless: headlessFields(input), metafields: input.metafields });
