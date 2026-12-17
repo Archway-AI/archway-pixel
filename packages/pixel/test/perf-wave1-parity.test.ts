@@ -39,6 +39,7 @@ describe("Pixel Wave 1 runtime performance & parity", () => {
     });
     pixels.push(p);
 
+    p.page(); // starts the session's first touch, which writes the touch history once; the count below is the steady state, one write per event
     const setItemSpy = vi.spyOn(Storage.prototype, "setItem");
     const cookieDesc = Object.getOwnPropertyDescriptor(Document.prototype, "cookie")!;
     let cookieReads = 0;

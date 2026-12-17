@@ -70,19 +70,21 @@ describe("session", () => {
     const b = make(); // a new page, consent not yet known: nothing is stored or read
     expect(b.nextSequence()).toBe(1);
     expect(b.nextSequence()).toBe(2);
-    b.persist(false); // consent arrives: the stored session (seq 3) is adopted
+    b.persist(false); // consent arrives: the stored session (seq 3) is adopted, and the page's two numbers come after it (events move to 4 and 5)
     expect(b.session.id).toBe(a.session.id);
-    expect(b.nextSequence()).toBe(4);
+    expect(b.nextSequence()).toBe(6);
   });
 
-  it("keeps click ids in storage only when marketing is allowed, and the first value of an id wins", () => {
+  it("keeps click ids in storage only when marketing is allowed, and a newer value of an id replaces the older one", () => {
     const id = make();
-    id.capture({ clickIds: { gclid: "first" } });
-    id.capture({ clickIds: { gclid: "second", ttclid: "tt" } });
-    expect(id.session.clickIds).toEqual({ gclid: "first", ttclid: "tt" });
+    id.capture({ clickIds: { gclid: "first" }, campaign: {} });
+    id.capture({ clickIds: { gclid: "second", ttclid: "tt" }, campaign: {} });
+    expect(id.session.clickIds).toEqual({ gclid: "second", ttclid: "tt" });
     id.persist(false);
-    expect(localStorage.getItem("archway_session")).not.toContain("first");
+    expect(localStorage.getItem("archway_session")).not.toContain("second");
+    expect(id.session.clickIds).toEqual({}); // a denied answer keeps no click ids, in memory either
     id.persist(true);
-    expect(localStorage.getItem("archway_session")).toContain("first");
+    id.capture({ clickIds: { gclid: "second" }, campaign: {} }); // the URL is read again once marketing is allowed
+    expect(localStorage.getItem("archway_session")).toContain("second");
   });
 });

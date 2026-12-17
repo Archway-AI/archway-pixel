@@ -154,14 +154,16 @@ describe("first-party identity and click ids", () => {
     expect(p.clientId).toBe("server-cid-1");
   });
 
-  it("captures click ids once per session, builds _fbc and _fbp, and keeps them for later pages", () => {
+  it("captures click ids, builds _fbc and _fbp, keeps them for later pages, and lets a newer value of an id replace the older one", () => {
     history.replaceState({}, "", "/landing?gclid=G1&ttclid=T1&fbclid=F1&epik=E1&ScCid=S1&gbraid=GB&wbraid=WB");
     const p = make({ consent: staticConsent(true), now: () => 1_700_000_000_000 });
     const a = p.page();
     expect(a.context.click_ids).toMatchObject({ gclid: "G1", ttclid: "T1", fbclid: "F1", epik: "E1", sccid: "S1", gbraid: "GB", wbraid: "WB", fbc: "fb.1.1700000000000.F1" });
     expect(a.context.click_ids?.fbp).toMatch(/^fb\.1\.1700000000000\.\d{10}$/);
     history.replaceState({}, "", "/next?gclid=OTHER");
-    expect(p.page().context.click_ids?.gclid).toBe("G1");
+    const b = p.page().context.click_ids;
+    expect(b?.gclid).toBe("OTHER");
+    expect(b?.ttclid).toBe("T1"); // the other keys stay
   });
 
   it("sanitizes the route and referrer: no query string, only the referrer origin", () => {

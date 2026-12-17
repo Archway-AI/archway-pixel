@@ -9,8 +9,9 @@ export { PROTOCOL_VERSION, SERVER_ONLY_EVENTS, EVENT_NAMES, ISO_4217, sanitizeId
 export type { ArchwayEvent, ArchwayBatch, ConsentBlock, EventContext, Identity, Product, EventProperties, FamilyEventName, EventType } from "./spec/types.ts";
 export { toMinor, toDecimal, minorDigits } from "./money.ts";
 export { parseClickIds, parseCampaign, CLICK_ID_PARAMS, makeFbc, makeFbp } from "./clickids.ts";
-export type { ClickIds } from "./clickids.ts";
+export type { ClickIds, Campaign } from "./clickids.ts";
 export { CID_COOKIE } from "./identity.ts";
+export type { Touch } from "./identity.ts";
 export { browserTransport } from "./transport.ts";
 export type { Transport, SendResult } from "./transport.ts";
 export { VERSION } from "./version.ts";
