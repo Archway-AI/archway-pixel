@@ -3,6 +3,7 @@
 import type { ConsentSource } from "./consent.ts";
 import { observeManualConsentChanges } from "./consent-observers.ts";
 import type { Pixel } from "./pixel.ts";
+import { localPath } from "./provenance.ts";
 import type { ArchwayEvent } from "./spec/types.ts";
 
 export interface InAppTriggerRule {
@@ -208,7 +209,7 @@ export function createInAppEvaluator(config: InAppEvaluatorConfig): InAppEvaluat
     const candidates = eligibleByEvent.get(event.event_name);
     if (!candidates) return;
     const nowMs = now();
-    const path = event.context.page_path;
+    const path = localPath(event) ?? event.context.page_path; // the real path, read here and never sent: the event carries a cut one on account, order and checkout pages
     let match: EligibleInAppCampaign | undefined;
     for (let i = 0; i < candidates.length; i++) {
       const entry = candidates[i]!;

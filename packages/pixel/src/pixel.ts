@@ -9,9 +9,9 @@ import { parseCampaign, parseClickIds, withMetaCookies } from "./clickids.ts";
 import { capGpc, consentBlock, shopifyConsent } from "./consent.ts";
 import type { ConsentSnapshot, ConsentSource } from "./consent.ts";
 import { randomId } from "./cookies.ts";
-import { createIdentity, eventTouch } from "./identity.ts";
+import { createIdentity, eventTouch, safePath } from "./identity.ts";
 import type { ClientIdSource, Touch } from "./identity.ts";
-import { markMoved } from "./provenance.ts";
+import { markMoved, setLocalPath } from "./provenance.ts";
 import { PROTOCOL_VERSION, sanitizeId, SERVER_ONLY_EVENTS } from "./spec/names.ts";
 import { customProblem, trackProblem } from "./spec/validate.ts";
 import type { ArchwayBatch, ArchwayEvent, EventProperties, FamilyEventName } from "./spec/types.ts";
@@ -204,7 +204,7 @@ export function createPixel(config: PixelConfig): Pixel {
       protocol_version: PROTOCOL_VERSION, event_id: opts.id ?? newId(), occurred_at: new Date(opts.occurredAt?.getTime() ?? now()).toISOString(), sequence: 0,
       tenant_id: config.tenantId ?? "default", source: "web", environment: config.environment ?? "production", build: config.build ?? "0", type: "track", event_name: eventName,
       identity: { instance_id: identity.clientId, session_id: identity.session.id, user_id: userId },
-      context: { page_path: win.location.pathname, referrer_origin: null, user_agent: win.navigator.userAgent, locale: win.navigator.language, library: { name: "@archwayai/pixel", version: VERSION } },
+      context: { page_path: safePath(win.location.pathname), referrer_origin: null, user_agent: win.navigator.userAgent, locale: win.navigator.language, library: { name: "@archwayai/pixel", version: VERSION } },
       consent: consentBlock(last), properties,
     } as ArchwayEvent;
   }
@@ -219,17 +219,20 @@ export function createPixel(config: PixelConfig): Pixel {
     const t = now();
     const s = identity.session;
     const clickIds = block.ad_storage === "granted" && !blocked() ? withMetaCookies(win.document, s.clickIds, t, true, config.cookieDomain) : undefined;
+    const path = win.location.pathname;
+    const shown = safePath(path); // a cut path is on a page whose title can hold the same private code or an order number: the title stays on the page too
     const event = {
       protocol_version: PROTOCOL_VERSION, event_id: opts.id ?? newId(), occurred_at: new Date(opts.occurredAt?.getTime() ?? t).toISOString(), sequence: identity.nextSequence(),
       tenant_id: config.tenantId ?? "default", source: "web", environment: config.environment ?? "production", build: config.build ?? "0",
       type, event_name: eventName,
       identity: { instance_id: identity.clientId, session_id: s.id, user_id: userId },
       context: {
-        page_path: win.location.pathname, referrer_origin: origin(win.document.referrer), page_title: win.document.title || undefined, ...eventTouch(s.touch), click_ids: clickIds,
+        page_path: shown, referrer_origin: origin(win.document.referrer), page_title: (shown === path && win.document.title) || undefined, ...eventTouch(s.touch), click_ids: clickIds,
         user_agent: win.navigator.userAgent, locale: win.navigator.language, library: { name: "@archwayai/pixel", version: VERSION },
       },
       consent: block, properties,
     } as ArchwayEvent;
+    setLocalPath(event, path);
     emit(event);
     // A subscriber may have changed the answer inside emit(): look again. Analytics withdrawn: nothing is queued. Marketing withdrawn: the queued copy loses its click ids.
     const kept = marketing() ? event : noClicks(event);

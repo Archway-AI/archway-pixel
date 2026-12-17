@@ -36,3 +36,8 @@ export function getEventOrigin(event: { readonly event_id?: string }): object | 
   }
   return undefined;
 }
+
+const localPaths = new WeakMap<object, string>();
+/** The page path an event was captured on, when the path the event carries was cut. It stays on the page: a local rule (in-app targeting) reads it, and nothing serializes it. */
+export const setLocalPath = (event: object, path: string): void => { localPaths.set(event, path); };
+export const localPath = (event: object): string | undefined => localPaths.get(firstObject(event));

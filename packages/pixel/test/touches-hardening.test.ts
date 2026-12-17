@@ -108,7 +108,7 @@ describe("a landing path that can carry a secret", () => {
     const p = make();
     const e = at(p, path);
     expect(e.context.touch!.landing_path).toBe(kept);
-    expect(e.context.page_path).toBe(path); // the event's own page path is unchanged
+    expect(e.context.page_path).toBe(kept); // the event's page path is cut by the same rule
     expect(p.touches[0]!.landing_path).toBe(kept);
     expect(localStorage.getItem("archway_session")).not.toContain("token");
     const later = at(p, "/cart");
