@@ -52,9 +52,9 @@ export function readCookie(doc: Document | undefined, name: string): string | nu
 
 const bit = (x: unknown) => x === 0 || x === 1;
 
-function validateStoredConsent(v: Partial<StoredConsent> | null, opts: { policyRevision: string; now: number; maxAgeDays?: number }): StoredConsent | null {
+function validateStoredConsent(v: Partial<StoredConsent> | null, opts: { policyRevision: string; now: number; maxAgeDays?: number }, anyRevision = false): StoredConsent | null {
   const maxAge = (opts.maxAgeDays ?? CONSENT_MAX_AGE_DAYS) * MS_PER_DAY;
-  if (!v || v.v !== 1 || v.rev !== opts.policyRevision || typeof v.t !== "number" || !(v.t <= opts.now && opts.now < v.t + maxAge)) return null;
+  if (!v || v.v !== 1 || typeof v.rev !== "string" || (!anyRevision && v.rev !== opts.policyRevision) || typeof v.t !== "number" || !(v.t <= opts.now && opts.now < v.t + maxAge)) return null;
   if (typeof v.rg !== "string" || typeof v.rl !== "string" || typeof v.act !== "string") return null;
   if (v.c !== null && !(v.c && bit(v.c.a) && bit(v.c.m) && bit(v.c.p) && bit(v.c.s))) return null;
   if (v.gpc !== undefined && typeof v.gpc !== "number") return null;
@@ -62,21 +62,27 @@ function validateStoredConsent(v: Partial<StoredConsent> | null, opts: { policyR
   return v as StoredConsent;
 }
 
+/** Parses a cookie value once: the choice if it is valid for this revision and age, the choice of another revision (`other`: only its refusals are believed), and any stored GPC observation time. */
+export function parseConsentCookie(raw: string | null, opts: { policyRevision: string; now: number; maxAgeDays?: number }): { stored: StoredConsent | null; other: StoredConsent | null; gpc: number | undefined } {
+  try {
+    if (!raw) return { stored: null, other: null, gpc: undefined };
+    const parsed = JSON.parse(raw) as Partial<StoredConsent> | null;
+    const rawGpc = parsed && typeof parsed === "object" ? (parsed as { gpc?: unknown }).gpc : undefined;
+    const gpc = typeof rawGpc === "number" && Number.isFinite(rawGpc) ? rawGpc : undefined;
+    const stored = validateStoredConsent(parsed, opts);
+    return { stored, other: stored ? null : validateStoredConsent(parsed, opts, true), gpc };
+  } catch {
+    return { stored: null, other: null, gpc: undefined };
+  }
+}
+
 /** Reads and parses the consent cookie once, returning both the validated choice (if valid for this revision/age) and any stored GPC observation time. */
 export function readConsentCookieAndGpc(
   doc: Document | undefined,
   opts: { policyRevision: string; now: number; name?: string; maxAgeDays?: number },
 ): { stored: StoredConsent | null; gpc: number | undefined } {
-  try {
-    const raw = readCookie(doc, opts.name ?? CONSENT_COOKIE);
-    if (!raw) return { stored: null, gpc: undefined };
-    const parsed = JSON.parse(raw) as Partial<StoredConsent> | null;
-    const rawGpc = parsed && typeof parsed === "object" ? (parsed as { gpc?: unknown }).gpc : undefined;
-    const gpc = typeof rawGpc === "number" && Number.isFinite(rawGpc) ? rawGpc : undefined;
-    return { stored: validateStoredConsent(parsed, opts), gpc };
-  } catch {
-    return { stored: null, gpc: undefined };
-  }
+  const { stored, gpc } = parseConsentCookie(readCookie(doc, opts.name ?? CONSENT_COOKIE), opts);
+  return { stored, gpc };
 }
 
 /** Parse and validate. Returns null when absent, malformed, expired, or written under a different policy revision. */
@@ -95,9 +101,13 @@ export function readStoredGpc(doc: Document | undefined, name = CONSENT_COOKIE):
   }
 }
 
+/** How many times a consent cookie was written in this page, by any instance: a read that was made after the last write is still current. */
+export let cookieWrites = 0;
+
 export function writeConsentCookie(doc: Document | undefined, value: StoredConsent, opts: { name?: string; domain?: string; maxAgeDays?: number; secure?: boolean } = {}): void {
   try {
     if (!doc) return;
+    cookieWrites++;
     const secure = opts.secure ?? doc.location?.protocol === "https:";
     const maxAge = Math.round((opts.maxAgeDays ?? CONSENT_MAX_AGE_DAYS) * 86_400);
     doc.cookie = `${opts.name ?? CONSENT_COOKIE}=${encodeURIComponent(JSON.stringify(value))}; Path=/; Max-Age=${maxAge}; SameSite=Lax` + (opts.domain ? `; Domain=${opts.domain}` : "") + (secure ? "; Secure" : "");

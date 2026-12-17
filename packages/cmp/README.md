@@ -44,7 +44,7 @@ The script starts by itself when its tag has `data-policy-revision`, `data-shop`
 
 ```js
 ArchwayCMP.init({
-  policyRevision: '2026-12',           // change it to ask everyone again
+  policyRevision: '2026-12',           // change it to ask everyone again (an earlier refusal stays a refusal)
   shop: 'example.myshopify.com',
   region: { country: 'US', province: 'CA' },
   banner: {
@@ -74,7 +74,8 @@ Override per shop with `regionOverrides: { 'US-NY': 'opt-in', AU: { model: 'opt-
 - **Events** on `document`, after the state changes: `visitorConsentCollected` (detail `{ analyticsAllowed, marketingAllowed, preferencesAllowed, saleOfDataAllowed, … }`) when the visitor saves or withdraws a choice (as Shopify's does: not on every page load), and `archway:consent` (the full state, including `consentScope`) for every change and at start.
 - **Google Consent Mode v2**: `default` at start (denied where opt-in applies, granted where opt-out applies, minus GPC, with `wait_for_update`), then `update` for a stored choice and on every change. It creates `window.dataLayer` and `gtag` if they are missing. `google: false` turns it off.
 - **GPC**: `navigator.globalPrivacyControl === true`, or an objection seen in the last 180 days, turns sale of data off and caps marketing at analytics.
-- **Cookie** `_archway_consent`: the policy revision, categories, region, rule and time. SameSite=Lax, Secure on https, 180 days. A new `policyRevision` invalidates it.
+- **Cookie** `_archway_consent`: the policy revision, categories, region, rule and time. SameSite=Lax, Secure on https, 180 days. A new `policyRevision` invalidates the grants in it: nobody keeps a "yes" given under an older revision. A refusal made under an older revision still counts as a refusal, so a tab that has not reloaded, or a page that loads under the new revision, never falls back to the region's all-granted defaults over it.
+- **Several tabs.** Every read of the state, and every save, first reads the cookie again. An answer or a Global Privacy Control objection another tab saved is taken at once, and is told once to listeners, `archway:consent`, `onChange` and Google Consent Mode, as a local change is. It is not recorded again: the tab that saved it did. A partial save keeps the stored objection and its time.
 - **Consent record**: set `recordConsent: 'https://…'` to POST each decision ([body](../../docs/consent-record.md)).
 - **`consentScope(snapshot)`** gives `marketing`, `analytics`, `unknown` or `denied`, using the rule in docs/event-spec.md.
 - **`__tcfapi` and `__gpp`** stay off. `publish: { tcf: true }` with `tcf.install` (for example `tcfInstaller(receiptService)` from `@archwayai/cmp/tcf`) installs the TCF API only in a build that carries an IAB enrollment. `publish.gpp` requires a host-provided installer.
