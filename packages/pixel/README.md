@@ -161,6 +161,10 @@ addAnalyticsDestination(archwayDestination(config));
 
 The React entry, in short: `ArchwayPixelProvider` starts the pixel while it renders (so a child's effect finds the bus) and stops it on unmount. `useArchwayPixel()` and `useShopifyAnalytics()` return the pixel and the `analytics` object, or `undefined` on the server. Works with React 18 and 19. Under Strict Mode the pixel and the bus stay up across the mount, unmount and remount: the provider stops them one task after the last unmount.
 
+## Touches
+
+Each visit, and each new campaign, ad or click URL inside a visit, is one touch. Events carry the current one: `context.campaign` (UTM fields and `utm_id`, `ad_id`, `adset_id`, `campaign_id`, `placement`) is whole and never mixes two ads, and `context.touch` is `{ id, at, landing_path, referrer_origin }`. `pixel.touches` is the newest 10 touches, newest first, kept (28 days, in insertion order) in one stored record with the session while analytics is allowed (their click ids only while marketing is). `context.click_ids` stays one set for the whole session; a newer value for a key replaces the older one. A URL with a click id is an existing touch when any touch of the session has the same campaign and click ids; a URL with a campaign and no click id, when any touch has the same campaign. One limit: the same ad with no click id, clicked again after another ad in one session, is not a new touch. The rules are in `docs/event-spec.md`.
+
 ## GA4
 
 ```ts
@@ -172,24 +176,24 @@ Every core event with a GA4 name is pushed to `dataLayer` the way Google's GTM g
 
 ## Consent
 
-Nothing leaves the browser until the visitor's answer is known. While it is unknown, events wait in memory (never in storage). A "no" to analytics empties the queue. A "yes" sends it. Marketing data (click ids) is in an event only when marketing was allowed when the event happened.
+Nothing leaves the browser until the visitor's answer is known. While it is unknown, events wait in memory (never in storage). A "no" to analytics empties the queue. A "yes" sends it. Marketing data (click ids) is in an event only when marketing was allowed when the event happened. The campaign, the ad ids and the touch are analytics data: they are in an event only while analytics is allowed.
 
 Subscribers follow the same rule, as Shopify's web pixels do. `pixel.subscribe`, `analytics.subscribe` and `ga4DataLayer` hear nothing while the answer is unknown. After a "yes" to analytics they get the events held until then, in order, and then each event as it happens. After a "no" they hear nothing. So the `analytics.subscribe` example above is safe by default. Code that sends nothing off the page can opt out of the wait with `{ consentExempt: true }` as the third argument. The reasoning is in `docs/compat.md` section 10.
 
-Withdrawal is complete. When the visitor withdraws analytics, the pixel removes the stored session, `_archway_cid`, `_fbc` and `_fbp`, whichever page wrote them. When the visitor withdraws only marketing, it removes `_fbc` and `_fbp`. The one exception is an `_archway_cid` that the server marks as its own with an `_archway_cid_server=1` cookie (`docs/collector-gaps.md`).
+Withdrawal is complete. When the visitor withdraws analytics, the pixel removes the stored session and touches, `_archway_cid`, `_fbc` and `_fbp`, whichever page wrote them. When the visitor withdraws only marketing, it removes `_fbc` and `_fbp`, and the click ids from the session and the stored touches. The one exception is an `_archway_cid` that the server marks as its own with an `_archway_cid_server=1` cookie (`docs/collector-gaps.md`).
 
 By default the pixel reads `window.Shopify.customerPrivacy` (the Customer Privacy API), which `@archwayai/cmp` implements and which Shopify's own banner implements too. Both work. Global Privacy Control caps marketing and data sale for every source, including `staticConsent` and `manualConsent`. You can pass your own source: `staticConsent(true)`, `manualConsent()` and `shopifyConsent()` are exported from the core.
 
 ## Size
 
-Measured on 2026-12-06, gzip level 9:
+Measured on 2026-12-17, gzip level 9:
 
 | Bundle | Size | CI budget |
 |---|---|---|
-| Core, script build (`archway-pixel.global.js`) | 5652 B (5.5 KB) | 5888 B |
-| Core, ESM `import { init }` | 5556 B (5.4 KB) | 5824 B |
-| Core plus the Shopify layer, script build | 10550 B (10.3 KB) | 10880 B |
-| Shopify layer, ESM `import { initShopify }` | 9573 B (9.3 KB) | 9856 B |
+| Core, script build (`archway-pixel.global.js`) | 7012 B (6.8 KB) | 7232 B |
+| Core, ESM `import { init }` | 6935 B (6.8 KB) | 7168 B |
+| Core plus the Shopify layer, script build | 12053 B (11.8 KB) | 12096 B |
+| Shopify layer, ESM `import { initShopify }` | 11064 B (10.8 KB) | 11072 B |
 
 `pnpm size` reports every row and fails the build over its budget, and CI runs it. A budget is the measured size plus about 3%. The core was 4032 B (script) and 3939 B (ESM) before the review fixes, which added the closed event list, the ISO 4217 code list and the consent-aware subscribers. The first commit's message said 3.9 KB; that was the ESM figure at the time, not the script build.
 

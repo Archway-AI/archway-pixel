@@ -6,6 +6,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+- `@archwayai/pixel` keeps the ad id of a landing and records each visit or new campaign URL as one whole touch (`{ id, at, landing_path, referrer_origin, campaign, click_ids }`). `parseCampaign` also returns `utm_id`, `ad_id` (the first valid of `fbadid`, `ad_id`, `tw_adid`), `adset_id`, `campaign_id` and `placement`; a value that is not 1 to 64 characters of `A-Z a-z 0-9 _ -` (an unfilled `{{ad.id}}`) is dropped.
+- Events carry `context.campaign` (the current touch's, whole) and the new optional `context.touch`. `pixel.touches` reads the newest 10 touches (28 days), stored (with the session, in one record) only while analytics is allowed; their click ids only while marketing is. Withdrawing marketing removes the click ids from them, and withdrawing analytics removes them.
+- The Shopify engine encoder sends the ad fields in `context.archway.ad` and the touch in `context.archway.touch`. Over its 8 KB cap it sheds `click_ids`, `campaign`, `touch` and `ad` in that order, and `consent` last: the touch and the ad fields never travel without the event's own consent block.
+
+### Changed
+- The session and its touches are one stored record (`archway_session`; the separate `archway_touches` key is gone). Every operation loads it, changes it and saves it, so two tabs never overwrite each other, an active tab keeps the session alive for an idle one, and a record that is gone starts a fresh session instead of being written back. Touches are kept in insertion order (newest 10), and one dropped more than 28 days from now in either direction.
+- One matching rule for a touch: a URL with a click id is an existing touch when any touch of the session has an equal campaign and equal click ids; a URL with a campaign and no click id, when any touch has an equal campaign; otherwise it is a new touch. Known limit: the same ad with no click id, clicked again after another ad in one session, is not a new touch.
+- A "no" captures nothing: no touch while analytics is denied, no click id (in memory either) while marketing is denied. Events queued or held before the answer move to the stored session as new event objects (session, sequence, kept touch); none is changed in place. A "retry" from a request that began before a withdrawal does not requeue, and requeued events lose their click ids while marketing is not allowed. Only the first touch of a page load records `document.referrer`. Damaged stored data (a time that is not a 4-digit-year ISO time, a sequence that is not a whole number) is dropped on restore, and a value cut at 256 characters never ends in half a character.
+- `context.click_ids` is still one session-wide set, but a newer value for the same key now replaces the older one and the other keys are kept. Before, the first value of a key won for the whole session.
+- The campaign is no longer merged field by field across a session: a new touch replaces it whole. A session stored before this change keeps its click ids but not its old UTM block.
+- Size budgets of `@archwayai/pixel` raised (see `scripts/size-budget.mjs`).
+
 ## [3.1.1] - 2026-12-14 (`@archwayai/pixel`)
 
 ### Changed
