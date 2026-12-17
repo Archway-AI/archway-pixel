@@ -1,6 +1,10 @@
 // Ad click ids. They arrive as URL parameters on the landing page; a platform's server API matches them to an ad click later.
-// Captured once per session and kept with it. Only Meta's two ids are cookies: `_fbc` is built from `fbclid`, `_fbp` is made when no Meta pixel has.
+// A URL with click ids starts a touch (identity.ts); the ids are also kept session-wide, and a newer value for a key replaces the older one. Only Meta's two ids are cookies: `_fbc` is built from `fbclid`, `_fbp` is made when no Meta pixel has.
+import type { EventContext } from "./spec/types.ts";
 import { deleteCookie, readCookie, writeCookie } from "./cookies.ts";
+
+/** The `context.campaign` block: UTM fields and ad ids. */
+export type Campaign = NonNullable<EventContext["campaign"]>;
 
 /** URL parameter -> the key it is stored under. */
 export const CLICK_ID_PARAMS = {
@@ -64,14 +68,21 @@ export function clearMetaCookies(doc: Document, domain?: string): void {
   for (const name of ["_fbc", "_fbp"]) if (readCookie(doc, name) !== null) deleteCookie(doc, name, domain);
 }
 
-/** UTM parameters, as the campaign block of an event's context. */
-export function parseCampaign(search: string): { source?: string; medium?: string; name?: string; term?: string; content?: string } {
+const AD_ID = /^[\w-]{1,64}$/; // an id is letters, digits, `_` and `-`: an unfilled `{{ad.id}}` macro is not one
+/** The ad parameters, in the order they are tried. `fbadid` (Meta), `ad_id` and `tw_adid` (X) all fill `ad_id`: the first valid one wins. */
+const AD_PARAMS = ["utm_id", "fbadid", "ad_id", "tw_adid", "adset_id", "campaign_id", "placement"];
+/** The campaign block of an event's context: UTM fields, and the ad behind the click. A value that is not a valid id is dropped. */
+export function parseCampaign(search: string): Campaign {
   const out: Record<string, string> = {};
-  if (/utm_|%/.test(search)) {
+  if (/utm_|ad|campaign_id|placement|%/.test(search)) { // a cheap test before parsing: most URLs carry none of these
     const q = new URLSearchParams(search);
     for (const k of ["source", "medium", "campaign", "term", "content"] as const) {
       const v = q.get(`utm_${k}`);
-      if (v) out[k === "campaign" ? "name" : k] = v.slice(0, 256);
+      if (v) out[k === "campaign" ? "name" : k] = v.slice(0, 256).replace(/[\uD800-\uDBFF]$/, "");
+    }
+    for (const k of AD_PARAMS) {
+      const v = q.get(k), to = k.endsWith("adid") ? "ad_id" : k;
+      if (v && !out[to] && AD_ID.test(v)) out[to] = v;
     }
   }
   return out;
