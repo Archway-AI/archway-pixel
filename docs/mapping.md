@@ -75,7 +75,7 @@ Names and parameters are from Google's GA4 events reference. `compat.md` has no 
 
 | Core event | GA4 event | Parameters |
 |---|---|---|
-| `page` verb | `page_view` | `page_path`, `page_title` |
+| `page` verb | `page_view` | `page_path`, `page_title` (both as the event carries them: on an account, order, checkout or cart page the path is cut and there is no title) |
 | `product_viewed` | `view_item` | `currency`, `value`, `items` |
 | `product_list_viewed` | `view_item_list` | `item_list_id`, `item_list_name`, `items` |
 | `product_list_item_selected` | `select_item` | `item_list_id`, `item_list_name`, `items` |
