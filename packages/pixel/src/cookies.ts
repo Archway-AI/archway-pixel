@@ -1,7 +1,13 @@
-export function readCookie(doc: Document, name: string): string | null {
-  const found = new RegExp(`(?:^|;\\s*)${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}=([^;]*)`).exec(doc.cookie || "");
-  if (!found) return null;
-  try { return decodeURIComponent(found[1]!); } catch { return found[1]!; }
+export function readCookie(doc: Document | string, name: string): string | null {
+  const pfx = `${name}=`;
+  for (const p of (typeof doc === "string" ? doc : doc.cookie || "").split(";")) {
+    const s = p.trimStart();
+    if (s.startsWith(pfx)) {
+      const v = s.slice(pfx.length);
+      try { return decodeURIComponent(v); } catch { return v; }
+    }
+  }
+  return null;
 }
 
 export type CookieOptions = { maxAge: number; domain?: string };

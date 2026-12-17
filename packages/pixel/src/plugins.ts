@@ -51,7 +51,46 @@ function consentAllows(consent: ConsentBlock, req: ConsentRequirement): boolean 
   return consent.consent_scope === "analytics" || consent.consent_scope === "marketing";
 }
 
+const CLONE_FALLBACK = Symbol("clone_fallback");
+const FAST_CLONE_NODE_CAP = 512;
+
+function fastCloneValue(v: unknown, depth: number, budget: { left: number }): unknown {
+  if (v === null) return null;
+  const t = typeof v;
+  if (t === "string" || t === "number" || t === "boolean" || t === "undefined" || t === "bigint") return v;
+  if (t !== "object" || depth > 32 || --budget.left < 0) return CLONE_FALLBACK;
+  if (Array.isArray(v)) {
+    const len = v.length;
+    if (len > FAST_CLONE_NODE_CAP) return CLONE_FALLBACK;
+    const out = new Array(len);
+    for (let i = 0; i < len; i++) {
+      if (!Object.hasOwn(v, i)) continue;
+      const item = fastCloneValue(v[i], depth + 1, budget);
+      if (item === CLONE_FALLBACK) return CLONE_FALLBACK;
+      out[i] = item;
+    }
+    return out;
+  }
+  const proto = Object.getPrototypeOf(v);
+  if (proto === Object.prototype || proto === null) {
+    const out: Record<string, unknown> = proto === null ? Object.create(null) : {};
+    const src = v as Record<string, unknown>;
+    for (const key in src) {
+      if (!Object.hasOwn(src, key)) continue;
+      if (key === "__proto__") return CLONE_FALLBACK;
+      const cloned = fastCloneValue(src[key], depth + 1, budget);
+      if (cloned === CLONE_FALLBACK) return CLONE_FALLBACK;
+      out[key] = cloned;
+    }
+    return out;
+  }
+  if (v instanceof Date) return new Date(v.getTime());
+  return CLONE_FALLBACK;
+}
+
 function cloneEvent(event: ArchwayEvent): ArchwayEvent {
+  const fast = fastCloneValue(event, 0, { left: FAST_CLONE_NODE_CAP });
+  if (fast !== CLONE_FALLBACK) return fast as ArchwayEvent;
   if (typeof structuredClone === "function") return structuredClone(event);
   return JSON.parse(JSON.stringify(event)) as ArchwayEvent;
 }
@@ -138,6 +177,7 @@ interface PluginEntry {
   loadPromise: Promise<void> | null;
   unloadPromise: Promise<void> | null;
   deferredLifecycle: Promise<void> | null;
+  syncDepth: number;
   readonly activeHandlers: Set<Promise<void>>;
 }
 
@@ -155,8 +195,24 @@ export function createPluginBus(pixel: Pixel, options: PluginBusOptions = {}): P
   const pendingTeardowns = new Set<Promise<void>>();
   const activeHandlerStack: PluginEntry[] = [];
   let destroyed = false;
-  const byPhase = (phase: PluginPhase): PluginEntry[] =>
-    [...entries.values()].filter((e) => !e.removed && e.plugin.type === phase);
+  let phaseDirty = true;
+  const phaseCache: Record<PluginPhase, PluginEntry[]> = { before: [], enrichment: [], destination: [], after: [], utility: [] };
+  const rebuildPhases = () => {
+    phaseCache.before = [];
+    phaseCache.enrichment = [];
+    phaseCache.destination = [];
+    phaseCache.after = [];
+    phaseCache.utility = [];
+    for (const e of entries.values()) {
+      if (!e.removed) phaseCache[e.plugin.type].push(e);
+    }
+    phaseDirty = false;
+  };
+  const byPhase = (phase: PluginPhase): readonly PluginEntry[] => {
+    if (phaseDirty) rebuildPhases();
+    return phaseCache[phase];
+  };
+  const markPhasesDirty = () => { phaseDirty = true; };
 
   const isActive = (entry: PluginEntry): boolean =>
     !entry.removed && entries.get(entry.plugin.name) === entry && entry.plugin.isLoaded();
@@ -182,31 +238,52 @@ export function createPluginBus(pixel: Pixel, options: PluginBusOptions = {}): P
     return consentAllows(capturedConsent, req) && consentAllows(liveConsent, req);
   };
 
-  const runHandler = async <T>(entry: PluginEntry, invoke: () => Promise<T> | T): Promise<T> => {
-    let settle!: () => void;
-    const tracked = new Promise<void>((resolve) => { settle = resolve; });
-    entry.activeHandlers.add(tracked);
+  const isThenable = (v: unknown): v is PromiseLike<unknown> =>
+    v !== null && (typeof v === "object" || typeof v === "function") && typeof (v as PromiseLike<unknown>).then === "function";
+
+  const runHandlerSyncOrAsync = <T>(entry: PluginEntry, invoke: () => Promise<T> | T): Promise<T> | T => {
+    entry.syncDepth += 1;
     activeHandlerStack.push(entry);
     let result: Promise<T> | T;
+    let thenable: boolean;
     try {
       result = invoke();
     } catch (error) {
       activeHandlerStack.pop();
-      entry.activeHandlers.delete(tracked);
-      settle();
+      entry.syncDepth -= 1;
       throw error;
     }
     activeHandlerStack.pop();
     try {
-      return await result;
-    } finally {
-      entry.activeHandlers.delete(tracked);
-      settle();
-      if (entry.selfTeardownDeferred && entry.activeHandlers.size === 0) {
-        const pending = entry.unloadPromise ?? entry.deferredLifecycle;
-        if (pending) await pending.catch(() => undefined);
-      }
+      thenable = isThenable(result);
+    } catch (error) {
+      entry.syncDepth -= 1;
+      throw error;
     }
+    if (!thenable) {
+      entry.syncDepth -= 1;
+      if (entry.selfTeardownDeferred && entry.syncDepth === 0 && entry.activeHandlers.size === 0) {
+        const pending = entry.unloadPromise ?? entry.deferredLifecycle;
+        if (pending) return pending.catch(() => undefined).then(() => result as T);
+      }
+      return result;
+    }
+    let settle!: () => void;
+    const tracked = new Promise<void>((resolve) => { settle = resolve; });
+    entry.activeHandlers.add(tracked);
+    entry.syncDepth -= 1;
+    return (async () => {
+      try {
+        return await result;
+      } finally {
+        entry.activeHandlers.delete(tracked);
+        settle();
+        if (entry.selfTeardownDeferred && entry.syncDepth === 0 && entry.activeHandlers.size === 0) {
+          const pending = entry.unloadPromise ?? entry.deferredLifecycle;
+          if (pending) await pending.catch(() => undefined);
+        }
+      }
+    })();
   };
 
   const startLoad = (entry: PluginEntry): Promise<void> => {
@@ -229,7 +306,7 @@ export function createPluginBus(pixel: Pixel, options: PluginBusOptions = {}): P
     try {
       await loadPromise;
     } catch (error) {
-      if (entries.get(plugin.name) === entry) entries.delete(plugin.name);
+      if (entries.get(plugin.name) === entry) { entries.delete(plugin.name); markPhasesDirty(); }
       if (entry.removed || destroyed) {
         await teardownEntry(entry).catch(() => undefined);
       }
@@ -241,7 +318,7 @@ export function createPluginBus(pixel: Pixel, options: PluginBusOptions = {}): P
   };
 
   const teardownEntry = (entry: PluginEntry): Promise<void> => {
-    entry.removed = true;
+    if (!entry.removed) { entry.removed = true; markPhasesDirty(); }
     if (entry.unloadPromise) return entry.unloadPromise;
     const p = (async () => {
       let shouldUnload = !entry.loadPromise || entry.loadSucceeded;
@@ -253,8 +330,9 @@ export function createPluginBus(pixel: Pixel, options: PluginBusOptions = {}): P
           shouldUnload = entry.plugin.isLoaded();
         }
       }
-      while (entry.activeHandlers.size > 0) {
-        await Promise.allSettled([...entry.activeHandlers]);
+      while (entry.syncDepth > 0 || entry.activeHandlers.size > 0) {
+        if (entry.activeHandlers.size > 0) await Promise.allSettled([...entry.activeHandlers]);
+        else await Promise.resolve();
       }
       if (!entry.unloaded && shouldUnload) {
         entry.unloaded = true;
@@ -278,14 +356,17 @@ export function createPluginBus(pixel: Pixel, options: PluginBusOptions = {}): P
     const { ctx, getCancelled, forEntry } = makeContext(initialEvent, capturedConsent);
 
     // Phase 1: before (serial, cancellable)
-    for (const entry of byPhase("before")) {
+    const beforeList = byPhase("before");
+    for (let i = 0; i < beforeList.length; i++) {
+      const entry = beforeList[i]!;
       const { plugin } = entry;
       if (!isActive(entry) || !plugin.handle) continue;
       const liveConsent = consentBlock(pixel.consent);
       if (!isAuthorized(capturedConsent, plugin.requiredConsent ?? "none", liveConsent)) continue;
       redactForLiveConsent(ctx.event, capturedConsent, liveConsent);
       const entryCtx = forEntry(selfControlsFor(entry));
-      const next = await runHandler(entry, () => plugin.handle!(entryCtx));
+      const maybeNext = runHandlerSyncOrAsync(entry, () => plugin.handle!(entryCtx));
+      const next = isThenable(maybeNext) ? await maybeNext : maybeNext;
       if (next) ctx.event = next.event;
       ctx.event.consent = { ...capturedConsent };
       if (capturedOrigin) setEventOrigin(ctx.event, capturedOrigin);
@@ -296,14 +377,17 @@ export function createPluginBus(pixel: Pixel, options: PluginBusOptions = {}): P
     }
 
     // Phase 2: enrichment (serial)
-    for (const entry of byPhase("enrichment")) {
+    const enrichList = byPhase("enrichment");
+    for (let i = 0; i < enrichList.length; i++) {
+      const entry = enrichList[i]!;
       const { plugin } = entry;
       if (!isActive(entry) || !plugin.handle) continue;
       const liveConsent = consentBlock(pixel.consent);
       if (!isAuthorized(capturedConsent, plugin.requiredConsent ?? "analytics", liveConsent)) continue;
       redactForLiveConsent(ctx.event, capturedConsent, liveConsent);
       const entryCtx = forEntry(selfControlsFor(entry));
-      const next = await runHandler(entry, () => plugin.handle!(entryCtx));
+      const maybeNext = runHandlerSyncOrAsync(entry, () => plugin.handle!(entryCtx));
+      const next = isThenable(maybeNext) ? await maybeNext : maybeNext;
       if (next) ctx.event = next.event;
       ctx.event.consent = { ...capturedConsent };
       if (capturedOrigin) setEventOrigin(ctx.event, capturedOrigin);
@@ -313,37 +397,38 @@ export function createPluginBus(pixel: Pixel, options: PluginBusOptions = {}): P
       }
     }
 
+    const runParallelPhase = async (list: readonly PluginEntry[], defaultReq: ConsentRequirement) => {
+      if (!list.length) return;
+      let pending: Promise<unknown>[] | undefined;
+      for (let i = 0; i < list.length; i++) {
+        const entry = list[i]!;
+        try {
+          const { plugin } = entry;
+          if (!isActive(entry) || !plugin.handle) continue;
+          const liveConsent = consentBlock(pixel.consent);
+          if (!isAuthorized(capturedConsent, plugin.requiredConsent ?? defaultReq, liveConsent)) continue;
+          const cloned = cloneEvent(ctx.event);
+          cloned.consent = { ...capturedConsent };
+          redactForLiveConsent(cloned, capturedConsent, liveConsent);
+          if (capturedOrigin) setEventOrigin(cloned, capturedOrigin);
+          const isolated = makeContext(cloned, capturedConsent, selfControlsFor(entry));
+          const out = runHandlerSyncOrAsync(entry, () => plugin.handle!(isolated.ctx));
+          if (isThenable(out)) {
+            if (!pending) pending = [];
+            pending.push(Promise.resolve(out));
+          }
+        } catch {
+          // Match Promise.allSettled isolation so any per-plugin error (including isLoaded/clone/handle) never skips sibling plugins or leaks pending rejections.
+        }
+      }
+      if (pending) await Promise.allSettled(pending);
+    };
+
     // Phase 3: destination (parallel on isolated clones; live consent & click_ids redaction rechecked immediately before each handler)
-    await Promise.allSettled(
-      byPhase("destination").map(async (entry) => {
-        const { plugin } = entry;
-        if (!isActive(entry) || !plugin.handle) return;
-        const liveConsent = consentBlock(pixel.consent);
-        if (!isAuthorized(capturedConsent, plugin.requiredConsent ?? "analytics", liveConsent)) return;
-        const cloned = cloneEvent(ctx.event);
-        cloned.consent = { ...capturedConsent };
-        redactForLiveConsent(cloned, capturedConsent, liveConsent);
-        if (capturedOrigin) setEventOrigin(cloned, capturedOrigin);
-        const isolated = makeContext(cloned, capturedConsent, selfControlsFor(entry));
-        await runHandler(entry, () => plugin.handle!(isolated.ctx));
-      }),
-    );
+    await runParallelPhase(byPhase("destination"), "analytics");
 
     // Phase 4: after (parallel observers; live consent & click_ids redaction rechecked immediately before each handler)
-    await Promise.allSettled(
-      byPhase("after").map(async (entry) => {
-        const { plugin } = entry;
-        if (!isActive(entry) || !plugin.handle) return;
-        const liveConsent = consentBlock(pixel.consent);
-        if (!isAuthorized(capturedConsent, plugin.requiredConsent ?? "none", liveConsent)) return;
-        const cloned = cloneEvent(ctx.event);
-        cloned.consent = { ...capturedConsent };
-        redactForLiveConsent(cloned, capturedConsent, liveConsent);
-        if (capturedOrigin) setEventOrigin(cloned, capturedOrigin);
-        const isolated = makeContext(cloned, capturedConsent, selfControlsFor(entry));
-        await runHandler(entry, () => plugin.handle!(isolated.ctx));
-      }),
-    );
+    await runParallelPhase(byPhase("after"), "none");
 
     redactForLiveConsent(ctx.event, capturedConsent, consentBlock(pixel.consent));
     return { cancelled: false, cancelReason: null, event: ctx.event };
@@ -391,6 +476,7 @@ export function createPluginBus(pixel: Pixel, options: PluginBusOptions = {}): P
       const existing = entries.get(plugin.name);
       if (existing && existing.plugin !== plugin) {
         entries.delete(plugin.name);
+        markPhasesDirty();
         await teardownEntry(existing);
         if (destroyed) return;
       } else if (existing && existing.plugin === plugin) {
@@ -407,9 +493,11 @@ export function createPluginBus(pixel: Pixel, options: PluginBusOptions = {}): P
         loadPromise: null,
         unloadPromise: null,
         deferredLifecycle: null,
+        syncDepth: 0,
         activeHandlers: new Set(),
       };
       entries.set(plugin.name, entry);
+      markPhasesDirty();
       await ensureLoaded(entry);
     });
     if (selfActiveEntry && (selfActiveEntry.plugin !== plugin || selfActiveEntry.removed)) {
@@ -427,6 +515,7 @@ export function createPluginBus(pixel: Pixel, options: PluginBusOptions = {}): P
     if (immediate && (!selfEntry || immediate === selfEntry)) {
       immediate.removed = true;
       entries.delete(name);
+      markPhasesDirty();
     }
     const targetEntry = selfEntry ?? immediate;
     const queued = enqueueLifecycle(name, async () => {
@@ -437,6 +526,7 @@ export function createPluginBus(pixel: Pixel, options: PluginBusOptions = {}): P
       const existing = entries.get(name);
       if (!existing) return;
       entries.delete(name);
+      markPhasesDirty();
       await teardownEntry(existing);
     });
     if (selfActiveEntry) {
@@ -481,6 +571,7 @@ export function createPluginBus(pixel: Pixel, options: PluginBusOptions = {}): P
       while (entries.size > 0 || pendingTeardowns.size > 0 || lifecycleByName.size > 0) {
         const toUnload = [...entries.values()];
         entries.clear();
+        markPhasesDirty();
         const batchTeardowns: Promise<void>[] = [];
         for (const p of pendingTeardowns) {
           if (!seenTeardowns.has(p)) {

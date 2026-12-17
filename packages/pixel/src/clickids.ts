@@ -21,11 +21,14 @@ export type ClickIds = Partial<Record<ClickIdKey | "fbc" | "fbp" | "ga" | "gcl_a
 
 /** The click ids named in a URL's query string. */
 export function parseClickIds(search: string): Partial<Record<ClickIdKey, string>> {
-  const q = new Map([...new URLSearchParams(search)].map(([k, v]) => [k.toLowerCase(), v])); // Snapchat documents `ScCid`; match any case
   const out: Partial<Record<ClickIdKey, string>> = {};
-  for (const [param, key] of Object.entries(CLICK_ID_PARAMS)) {
-    const v = q.get(param.toLowerCase());
-    if (v) out[key as ClickIdKey] = v.slice(0, 512);
+  if (search) {
+    const q = new Map<string, string>();
+    for (const [k, v] of new URLSearchParams(search)) q.set(k.toLowerCase(), v); // Snapchat documents `ScCid`; match any case
+    for (const p of Object.keys(CLICK_ID_PARAMS)) {
+      const v = q.get(p.toLowerCase());
+      if (v) out[CLICK_ID_PARAMS[p as keyof typeof CLICK_ID_PARAMS]] = v.slice(0, 512);
+    }
   }
   return out;
 }
@@ -40,13 +43,14 @@ export const makeFbp = (timeMs: number): string => `fb.1.${timeMs}.${String(Math
 /** Adds Meta's two cookies to the ids (writing them when `persist`), keeping a `_fbc` already stored for the same fbclid. */
 export function withMetaCookies(doc: Document, ids: ClickIds, now: number, persist: boolean, domain?: string): ClickIds {
   const out = { ...ids };
-  let fbc = readCookie(doc, "_fbc");
+  const raw = doc.cookie || "";
+  let fbc = readCookie(raw, "_fbc");
   if (ids.fbclid && !(fbc && fbc.endsWith(`.${ids.fbclid}`))) {
     fbc = makeFbc(ids.fbclid, now);
     if (persist) writeCookie(doc, "_fbc", fbc, { maxAge: FB_MAX_AGE, domain });
   }
   if (fbc) out.fbc = fbc;
-  let fbp = readCookie(doc, "_fbp");
+  let fbp = readCookie(raw, "_fbp");
   if (!fbp) {
     fbp = makeFbp(now);
     if (persist) writeCookie(doc, "_fbp", fbp, { maxAge: FB_MAX_AGE, domain });
@@ -62,11 +66,13 @@ export function clearMetaCookies(doc: Document, domain?: string): void {
 
 /** UTM parameters, as the campaign block of an event's context. */
 export function parseCampaign(search: string): { source?: string; medium?: string; name?: string; term?: string; content?: string } {
-  const q = new URLSearchParams(search);
   const out: Record<string, string> = {};
-  for (const [param, key] of [["utm_source", "source"], ["utm_medium", "medium"], ["utm_campaign", "name"], ["utm_term", "term"], ["utm_content", "content"]] as const) {
-    const v = q.get(param);
-    if (v) out[key] = v.slice(0, 256);
+  if (/utm_|%/.test(search)) {
+    const q = new URLSearchParams(search);
+    for (const k of ["source", "medium", "campaign", "term", "content"] as const) {
+      const v = q.get(`utm_${k}`);
+      if (v) out[k === "campaign" ? "name" : k] = v.slice(0, 256);
+    }
   }
   return out;
 }

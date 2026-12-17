@@ -92,19 +92,13 @@ export type Pixel = {
 const origin = (url: string): string | null => { try { return url ? new URL(url).origin : null; } catch { return null; } };
 
 export function createPixel(config: PixelConfig): Pixel {
-  const win = config.window ?? window;
-  const now = config.now ?? Date.now;
-  const newId = config.newId ?? randomId;
-  const transport = config.transport ?? browserTransport;
-  const encode = config.encode ?? ((b: ArchwayBatch) => b);
+  const { window: win = window, now = Date.now, newId = randomId, transport = browserTransport, encode = (b: ArchwayBatch) => b, batchSize = 20, flushMs = 2000, maxQueue = 200 } = config;
   const consentSource = config.consent ?? shopifyConsent(win);
-  const batchSize = config.batchSize ?? 20;
-  const flushMs = config.flushMs ?? 2000;
-  const maxQueue = config.maxQueue ?? 200;
   const identity = createIdentity({ doc: win.document, now, sessionMs: config.sessionMs ?? 30 * 60_000, cookieDomain: config.cookieDomain, newId });
 
   type Entry = { fn: Listener; exempt: boolean };
   const listeners = new Map<string, Set<Entry>>();
+  let listenerCount = 0;
   let held: ArchwayEvent[] = []; // captured while the answer was unknown: subscribers that wait for consent have not heard them
   const queue: ArchwayEvent[] = [];
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -115,6 +109,7 @@ export function createPixel(config: PixelConfig): Pixel {
   const readConsent = () => capGpc(consentSource.read(), win);
   let last: ConsentSnapshot = readConsent();
   let lastKey = "";
+  let lastSearch = "";
 
   const sendable = () => last.decided && last.categories.analytics;
   const blocked = () => last.decided && !last.categories.analytics;
@@ -178,6 +173,7 @@ export function createPixel(config: PixelConfig): Pixel {
 
   /** Calls the listeners of an event. `late` is a replay of a held event: only the listeners that waited for consent hear it. */
   const emit = (event: ArchwayEvent, late = false) => {
+    if (!listenerCount) return;
     const open = sendable();
     for (const key of new Set([event.event_name, "all_events"])) {
       for (const l of [...(listeners.get(key) ?? [])]) {
@@ -189,7 +185,7 @@ export function createPixel(config: PixelConfig): Pixel {
 
   const debug = config.debug ?? (config.environment ?? "production") !== "production";
   /** An event the pixel refuses: not queued, not published. It comes back so a caller that reads the result does not crash. */
-  function refuse(eventName: string, properties: Record<string, unknown>, problem: string, opts: EventOptions): ArchwayEvent {
+  function refuse(eventName: string, properties: Record<string, unknown>, problem: string, opts: EventOptions = {}): ArchwayEvent {
     // eslint-disable-next-line no-console -- the dev-mode warning is the feature
     if (debug) console.warn(`[archway-pixel] dropped ${eventName}: ${problem}`);
     return {
@@ -203,15 +199,14 @@ export function createPixel(config: PixelConfig): Pixel {
 
   /** Fixes an event's whole state at this moment and publishes it. */
   function capture(type: ArchwayEvent["type"], eventName: string, properties: Record<string, unknown>, opts: EventOptions = {}): ArchwayEvent {
-    identity.touch();
-    identity.capture({ clickIds: parseClickIds(win.location.search), campaign: parseCampaign(win.location.search) });
+    if (identity.touch(true)) lastSearch = "";
+    const q = win.location.search;
+    if (q && q !== lastSearch) { lastSearch = q; identity.capture({ clickIds: parseClickIds(q), campaign: parseCampaign(q) }, true); }
     const block = consentBlock(last);
-    const marketing = block.ad_storage === "granted";
     const t = now();
     const s = identity.session;
     const campaign = Object.keys(s.campaign).length ? s.campaign : undefined;
-    const withMeta = marketing ? withMetaCookies(win.document, s.clickIds, t, true, config.cookieDomain) : undefined;
-    const clickIds = withMeta && Object.keys(withMeta).length ? withMeta : undefined;
+    const clickIds = block.ad_storage === "granted" ? withMetaCookies(win.document, s.clickIds, t, true, config.cookieDomain) : undefined;
     const event = {
       protocol_version: PROTOCOL_VERSION, event_id: opts.id ?? newId(), occurred_at: new Date(opts.occurredAt?.getTime() ?? t).toISOString(), sequence: identity.nextSequence(),
       tenant_id: config.tenantId ?? "default", source: "web", environment: config.environment ?? "production", build: config.build ?? "0",
@@ -235,6 +230,7 @@ export function createPixel(config: PixelConfig): Pixel {
 
   const apply = () => {
     last = readConsent();
+    lastSearch = "";
     const key = JSON.stringify([last.decided, last.categories, last.region]);
     const changed = lastKey !== "" && key !== lastKey; // the first read is the starting point, not a change
     lastKey = key;
@@ -266,24 +262,24 @@ export function createPixel(config: PixelConfig): Pixel {
     track: ((name: string, properties: Record<string, unknown> = {}, opts?: EventOptions) => {
       if (SERVER_ONLY_EVENTS.includes(name)) throw new TypeError(`${name} is reported by the server, not the browser`);
       const problem = trackProblem(name, properties);
-      return problem ? refuse(name, properties, problem, opts ?? {}) : capture("track", name, properties, opts);
+      return problem ? refuse(name, properties, problem, opts) : capture("track", name, properties, opts);
     }) as Pixel["track"],
     custom(name, properties = {}, opts) {
       const problem = customProblem(name);
-      return problem ? refuse(String(name), properties, problem, opts ?? {}) : capture("track", name, properties, opts);
+      return problem ? refuse(String(name), properties, problem, opts) : capture("track", name, properties, opts);
     },
     page: (properties = {}, opts) => capture("page", "page_view", properties, opts),
     screen: (properties = {}, opts) => capture("screen", "screen_view", properties, opts),
     identify(id, traits, opts) {
-      const clean = sanitizeId(id);
-      if (!clean) return refuse("identify", traits ? { traits } : {}, "invalid user_id", opts ?? {});
+      const clean = sanitizeId(id), p = traits ? { traits } : {};
+      if (!clean) return refuse("identify", p, "invalid user_id", opts);
       userId = clean;
-      return capture("identify", "identify", traits ? { traits } : {}, opts);
+      return capture("identify", "identify", p, opts);
     },
     alias(id, previousId, opts) {
       const clean = sanitizeId(id);
       const previous = sanitizeId(previousId === undefined ? userId ?? identity.clientId : previousId);
-      if (!clean || !previous) return refuse("alias", {}, "invalid id", opts ?? {});
+      if (!clean || !previous) return refuse("alias", {}, "invalid id", opts);
       userId = clean;
       return capture("alias", "alias", { previous_id: previous }, opts);
     },
@@ -293,7 +289,8 @@ export function createPixel(config: PixelConfig): Pixel {
       const entry: Entry = { fn: listener, exempt: options?.consentExempt === true };
       set.add(entry);
       listeners.set(name, set);
-      return () => { set.delete(entry); };
+      listenerCount += 1;
+      return () => { if (set.delete(entry)) listenerCount -= 1; };
     },
     flush,
     get consent() { return last; },

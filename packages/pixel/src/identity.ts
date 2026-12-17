@@ -22,9 +22,9 @@ export type Identity = {
   readonly clientIdSource: ClientIdSource;
   readonly session: Session;
   /** Marks activity: a new session starts after `sessionMs` of quiet. Returns true when one did. */
-  touch(): boolean;
+  touch(defer?: boolean): boolean;
   /** Merges click ids and campaign (UTM) fields into the session. The first value of each wins: they are captured once, at landing. */
-  capture(attribution: { clickIds?: ClickIds; campaign?: Campaign }): void;
+  capture(attribution: { clickIds?: ClickIds; campaign?: Campaign }, defer?: boolean): void;
   /** The next event's sequence number in this session, from 1. */
   nextSequence(): number;
   /** Writes the cookie and the session to storage. Call it only when analytics is allowed; later changes are then kept up to date.
@@ -47,7 +47,7 @@ export function createIdentity(o: { doc: Document; now: () => number; sessionMs:
   let persisted = false;
   let keepClickIds = false;
 
-  const save = () => { try { storage()?.setItem(SESSION_KEY, JSON.stringify(keepClickIds ? session : { ...session, clickIds: {} })); } catch { /* storage full or blocked: the session stays in memory */ } };
+  const save = () => { if (persisted) try { storage()?.setItem(SESSION_KEY, JSON.stringify(keepClickIds ? session : { ...session, clickIds: {} })); } catch { /* storage full or blocked: the session stays in memory */ } };
   const restore = () => {
     try {
       const s = JSON.parse(storage()?.getItem(SESSION_KEY) ?? "null") as Session | null;
@@ -59,18 +59,18 @@ export function createIdentity(o: { doc: Document; now: () => number; sessionMs:
     get clientId() { return clientId; },
     get clientIdSource() { return source; },
     get session() { return session; },
-    touch() {
+    touch(defer) {
       const t = o.now();
       const fresh = t - session.last >= o.sessionMs;
       session = fresh ? { id: newId(), last: t, seq: 0, clickIds: {}, campaign: {} } : { ...session, last: t };
-      if (persisted) save();
+      if (!defer) save();
       return fresh;
     },
-    capture(a) {
+    capture(a, defer) {
       session = { ...session, clickIds: { ...a.clickIds, ...session.clickIds }, campaign: { ...a.campaign, ...session.campaign } };
-      if (persisted) save();
+      if (!defer) save();
     },
-    nextSequence() { session.seq += 1; if (persisted) save(); return session.seq; },
+    nextSequence() { session.seq += 1; save(); return session.seq; },
     forget() {
       persisted = false; keepClickIds = false;
       session = { ...session, clickIds: {} };
@@ -82,7 +82,7 @@ export function createIdentity(o: { doc: Document; now: () => number; sessionMs:
       keepClickIds = false;
       session = { ...session, clickIds: {} };
       clearMetaCookies(o.doc, o.cookieDomain);
-      if (persisted) save();
+      save();
     },
     persist(marketing) {
       if (!persisted) { persisted = true; restore(); }

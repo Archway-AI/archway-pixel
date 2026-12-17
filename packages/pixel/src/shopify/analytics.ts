@@ -51,14 +51,12 @@ export const eventKeys = (event: ShopifyEvent): Set<string> => new Set([event.na
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
 export function createShopifyAnalytics(pixel: Pixel, options: ShopifyAnalyticsOptions = {}): ShopifyAnalytics {
-  const win = options.window ?? window;
-  const publishStandard = options.publishStandard ?? true;
-  const newId = options.newId ?? randomId;
+  const { window: win = window, currency, publishStandard = true, newId = randomId } = options;
   const gated = new Map<string, Set<Callback>>(); // hear events only while analytics is allowed
   const exempt = new Map<string, Set<Callback>>(); // hear every event at once
   const own = new Map<string, ShopifyEvent>();
   const translated = new WeakMap<ArchwayEvent, ShopifyEvent | null>(); // an event is translated once, however many subscribers and replays it reaches
-  const ctx = () => ({ currency: options.currency ?? (win as { Shopify?: { currency?: { active?: string } } }).Shopify?.currency?.active });
+  const ctx = () => ({ currency: currency ?? (win as { Shopify?: { currency?: { active?: string } } }).Shopify?.currency?.active });
   const open = () => { const c = pixel.consent; return c.decided && c.categories.analytics; };
   const need = () => !pixel.consent.decided || exempt.size + gated.size > 0;
 

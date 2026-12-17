@@ -14,5 +14,5 @@ export function initShopify(config: ShopifyConfig): { pixel: Pixel; analytics: S
   const made: { pixel?: Pixel } = {}; // the encoder reads the pixel it will belong to
   const encode = config.encode === "archway" ? undefined : engineEncoder({ clientIdSource: () => made.pixel?.clientIdSource, window: config.window });
   const pixel = (made.pixel = init({ ...config, encode, batchSize: Math.min(config.batchSize ?? 20, 100) })); // the engine takes at most 100 events a request
-  return { pixel, analytics: createShopifyAnalytics(pixel, { window: config.window, currency: config.currency, publishStandard: config.publishStandard, newId: config.newId }) };
+  return { pixel, analytics: createShopifyAnalytics(pixel, config) };
 }

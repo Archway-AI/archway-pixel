@@ -16,19 +16,17 @@ export type RegistryEntry<D> = {
   fromCore(props: Props, ctx: TranslateContext): D | null;
 };
 
-const clean = <T extends object>(o: T): T => Object.fromEntries(Object.entries(o).filter(([, v]) => v != null)) as T;
+export const clean = <T extends object>(o: T): T => { for (const k in o) if (o[k] == null) delete o[k]; return o; };
 const num = (v: unknown): number | undefined => (v == null || v === "" || Number.isNaN(Number(v)) ? undefined : Number(v));
 /** MoneyV2 -> minor units, in the money's own currency. */
 const minor = (m: MoneyV2 | null | undefined): number | undefined => { const n = num(m?.amount); return n === undefined || !m ? undefined : Math.max(0, toMinor(n, m.currencyCode)); };
 const money = (minorUnits: number | undefined, currency: string | undefined): MoneyV2 => ({ amount: toDecimal(minorUnits ?? 0, currency ?? ""), currencyCode: currency ?? "" });
-const moneyOrNull = (minorUnits: number | undefined, currency: string | undefined): MoneyV2 | null => (minorUnits === undefined ? null : money(minorUnits, currency));
 const qty = (q: unknown): number | undefined => (typeof q === "number" && Number.isInteger(q) && q > 0 ? q : undefined);
-const first = <T>(...v: (T | null | undefined)[]): T | undefined => v.find((x) => x != null) ?? undefined;
-const list = <T, R>(a: T[] | undefined, f: (x: T, i: number) => R | undefined): R[] => (a ?? []).flatMap((x, i) => { const r = f(x, i); return r === undefined ? [] : [r]; });
+const list = <T, R>(a: T[] | undefined, f: (x: T, i: number) => R | undefined): R[] => { const out: R[] = []; a?.forEach((x, i) => { const r = f(x, i); if (r !== undefined) out.push(r); }); return out; };
 
 /** A Shopify variant (with the product it belongs to) as a core product. Without any id there is no product to name, so there is none. */
 const toProduct = (v: ProductVariant | null | undefined, quantity?: number, position?: number): CoreProduct | undefined => {
-  const id = first(v?.product?.id, v?.id);
+  const id = v?.product?.id ?? v?.id ?? undefined;
   if (!v || !id) return undefined;
   return clean({
     product_id: id, variant_id: v.id ?? undefined, sku: v.sku, name: v.product.title, brand: v.product.vendor || undefined, category: v.product.type || undefined, variant: v.title ?? undefined,
@@ -55,7 +53,7 @@ const cartLine = (kind: "product_added" | "product_removed"): RegistryEntry<Stan
 type CoreCheckout = EventProperties["checkout_started"];
 const checkoutToCore = (co: Checkout | null | undefined): CoreCheckout | null => {
   const total = co?.totalPrice ?? co?.subtotalPrice;
-  const currency = first(co?.currencyCode, total?.currencyCode);
+  const currency = co?.currencyCode ?? total?.currencyCode ?? undefined;
   if (!co || !total || !currency) return null;
   const code = co.discountApplications?.find((d) => d.type === "DISCOUNT_CODE")?.title;
   return clean({
@@ -66,19 +64,20 @@ const checkoutToCore = (co: Checkout | null | undefined): CoreCheckout | null =>
 };
 const checkoutFromCore = (p: Props): { checkout: Checkout } => {
   const c = p as CoreCheckout & { order_id?: string; is_first_order?: boolean };
-  const m = (v: number | undefined) => moneyOrNull(v, c.currency);
+  const mv = (v: number | undefined) => money(v, c.currency);
+  const m = (v: number | undefined) => (v === undefined ? null : mv(v));
   const lineItems: CheckoutLineItem[] = c.products.map((x) => ({
-    discountAllocations: [], finalLinePrice: money((x.price_minor ?? 0) * (x.quantity ?? 1), c.currency), id: null, lineComponents: [], properties: [], quantity: x.quantity ?? 1,
+    discountAllocations: [], finalLinePrice: mv((x.price_minor ?? 0) * (x.quantity ?? 1)), id: null, lineComponents: [], properties: [], quantity: x.quantity ?? 1,
     sellingPlanAllocation: null, title: x.name ?? null, variant: toVariant(x, c.currency),
   }));
   return { checkout: {
     attributes: [], billingAddress: null, buyerAcceptsEmailMarketing: false, buyerAcceptsSmsMarketing: false, currencyCode: c.currency, delivery: null,
-    discountApplications: c.coupon ? [{ allocationMethod: "ACROSS", targetSelection: "ALL", targetType: "LINE_ITEM", title: c.coupon, type: "DISCOUNT_CODE", value: money(c.discount_minor, c.currency) }] : [],
+    discountApplications: c.coupon ? [{ allocationMethod: "ACROSS", targetSelection: "ALL", targetType: "LINE_ITEM", title: c.coupon, type: "DISCOUNT_CODE", value: mv(c.discount_minor) }] : [],
     discountsAmount: m(c.discount_minor), email: null, lineItems, localization: { country: { isoCode: null }, language: { isoCode: "" }, market: { handle: null, id: null } },
     order: c.order_id ? { id: c.order_id, customer: c.is_first_order === undefined ? null : { id: null, isFirstOrder: c.is_first_order } } : null,
-    phone: null, shippingAddress: null, shippingLine: c.shipping_minor === undefined ? null : { price: money(c.shipping_minor, c.currency) }, smsMarketingPhone: null, subtotalPrice: m(c.subtotal_minor),
-    token: c.checkout_id ?? null, totalPrice: money(c.value_minor, c.currency), totalTax: money(c.tax_minor, c.currency),
-    transactions: c.payment_type ? [{ amount: money(c.value_minor, c.currency), gateway: "", paymentMethod: { name: c.payment_type, type: c.payment_type } }] : [],
+    phone: null, shippingAddress: null, shippingLine: c.shipping_minor === undefined ? null : { price: mv(c.shipping_minor) }, smsMarketingPhone: null, subtotalPrice: m(c.subtotal_minor),
+    token: c.checkout_id ?? null, totalPrice: mv(c.value_minor), totalTax: mv(c.tax_minor),
+    transactions: c.payment_type ? [{ amount: mv(c.value_minor), gateway: "", paymentMethod: { name: c.payment_type, type: c.payment_type } }] : [],
   } };
 };
 const checkout = (core: string): RegistryEntry<StandardEventDataMap["checkout_started"]> => ({ core, toCore: ({ checkout: c }) => checkoutToCore(c), fromCore: checkoutFromCore });
@@ -106,7 +105,7 @@ export const REGISTRY: { [N in StandardEventName]: RegistryEntry<StandardEventDa
   cart_viewed: {
     core: "cart_viewed",
     toCore: ({ cart }, ctx) => {
-      const currency = first(cart?.cost?.totalAmount?.currencyCode, ctx.currency);
+      const currency = cart?.cost?.totalAmount?.currencyCode ?? ctx.currency;
       return !currency ? null : clean({ cart_id: cart?.id ?? undefined, currency, value_minor: minor(cart?.cost?.totalAmount) ?? 0, products: list(cart?.lines, (l) => toProduct(l.merchandise, l.quantity)) });
     },
     fromCore: (p, c) => {

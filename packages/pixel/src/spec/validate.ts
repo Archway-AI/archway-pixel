@@ -8,17 +8,17 @@ const MAX_DEPTH = 6;
 
 /** The first problem in a documented event's properties, or null. `*_minor` is a non-negative safe integer and `currency` an ISO 4217 code, at any depth (products, product). */
 export function propertyProblem(value: unknown, depth = 0): string | null {
-  if (depth > MAX_DEPTH || typeof value !== "object" || value === null) return null;
+  if (depth > MAX_DEPTH || !value || typeof value !== "object") return null;
   if (Array.isArray(value)) {
     for (const item of value) { const p = propertyProblem(item, depth + 1); if (p) return p; }
     return null;
   }
-  for (const [key, v] of Object.entries(value)) {
+  for (const key of Object.keys(value)) {
+    const v = (value as Record<string, unknown>)[key];
     if (v === undefined) continue;
     if (key.endsWith("_minor") && !(typeof v === "number" && Number.isSafeInteger(v) && v >= 0)) return `${key} must be a non-negative integer count of minor units, got ${JSON.stringify(v)}`;
     if (key === "currency" && !(typeof v === "string" && CURRENCIES.has(v))) return `currency must be an ISO 4217 code in capitals, got ${JSON.stringify(v)}`;
-    const p = propertyProblem(v, depth + 1);
-    if (p) return p;
+    if (typeof v === "object") { const p = propertyProblem(v, depth + 1); if (p) return p; }
   }
   return null;
 }
