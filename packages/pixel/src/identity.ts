@@ -67,9 +67,17 @@ const readTouch = (v: unknown): Stored[] => {
   return okId(t.id) && okId(t.sid) && typeof t.landing_path === "string" && typeof t.at === "string" && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(t.at) && Number.isFinite(Date.parse(t.at))
     ? [{ id: t.id, sid: t.sid, at: t.at, landing_path: safePath(t.landing_path), referrer_origin: typeof t.referrer_origin === "string" ? t.referrer_origin : null, campaign: readCampaign(t.campaign), click_ids: readIds(t.click_ids) }] : [];
 };
-/** A landing path that can hold a secret (a password reset, an order or checkout token, a cart key) is kept only up to its account, orders, checkouts or cart segment, after an optional locale and shop number. */
-const SECRET_PATH = /^(?:\/(?:[a-z]{2}(?:-[a-z]{2,4})?|\d+)){0,2}\/(?:account|orders|checkouts|cart)(?=\/|$)/i;
-const safePath = (path: string) => SECRET_PATH.exec(path)?.[0] ?? path;
+/** A landing path that can hold a secret (a password reset, an order or checkout token, a cart key) is kept only up to its account, orders, checkouts or cart segment. That segment may follow a locale (`/zh-Hant-TW`, `/en-us`) and a shop number, in
+ *  any form a locale takes; a path that only contains one of these words after `/products`, `/collections`, `/pages` or `/blogs` is not cut. */
+const PREFIX = /^(?:[a-z]{2,3}(?:-[a-z0-9]{2,8}){0,2}|\d+)$/i;
+export const safePath = (path: string): string => {
+  const parts = path.split("/");
+  for (let i = 1; i < parts.length && i <= 3; i++) {
+    if (/^(?:account|orders|checkouts|cart)$/i.test(parts[i]!)) return parts.slice(0, i + 1).join("/");
+    if (!PREFIX.test(parts[i]!)) break;
+  }
+  return path;
+};
 /** The touch as an event carries it: the touch's own fields, and its campaign when it has one. */
 export const eventTouch = (t: Touch | null): Pick<EventContext, "campaign" | "touch"> => (t ? { campaign: has(t.campaign) ? t.campaign : undefined, touch: { id: t.id, at: t.at, landing_path: t.landing_path, referrer_origin: t.referrer_origin } } : {});
 
@@ -110,8 +118,9 @@ export function createIdentity(o: { doc: Document; now: () => number; sessionMs:
     if (!hit) rec = { ...rec, touches: [...rec.touches, { ...t, sid: rec.id }] };
     return hit ?? t;
   };
-  const save = () => { if (persisted) try { const text = JSON.stringify(rec = kept(rec)); storage()!.setItem(KEY, text); lastText = text; wrote = true; } catch { // storage full or blocked: the record stays in memory. Without marketing, a record that still holds click ids is removed, so withdrawn ones never survive.
-    if (!keepClickIds) try { storage()?.removeItem(KEY); lastText = null; } catch { /* nothing more can be done */ }
+  const holdsIds = (r: Rec) => has(r.clickIds) || r.touches.some((t) => has(t.click_ids));
+  const save = () => { if (persisted) try { const text = JSON.stringify(rec = kept(rec)); storage()!.setItem(KEY, text); lastText = text; wrote = true; } catch { // storage full or blocked: the record stays in memory. A record that may still hold click ids that were withdrawn is removed, so they never survive.
+    if (!keepClickIds) try { const now = read(); if (typeof now === "string" && (parse(now) === null || holdsIds(parse(now)!))) { storage()?.removeItem(KEY); lastText = null; } } catch { /* nothing more can be done */ }
   } };
   /** Reads the record in storage as the truth. Gone after a write of ours (another tab withdrew, or the visitor cleared it): a fresh session with no touches, never the old ones written back. */
   const load = () => {

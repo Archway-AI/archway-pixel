@@ -65,6 +65,7 @@ export function createShopifyAnalytics(pixel: Pixel, options: ShopifyAnalyticsOp
     if (!subscribers.size) return;
     for (const key of eventKeys(event)) {
       for (const callback of [...(subscribers.get(key) ?? [])]) {
+        if (subscribers === gated && !open()) return; // a callback may have withdrawn analytics: the rest hear nothing more
         try { (callback as (e: ShopifyEvent) => void)(event); } catch (error) { queueMicrotask(() => { throw error; }); }
       }
     }

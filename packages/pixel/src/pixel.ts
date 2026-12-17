@@ -112,6 +112,7 @@ export function createPixel(config: PixelConfig): Pixel {
   const readConsent = () => capGpc(consentSource.read(), win);
   let last: ConsentSnapshot = readConsent();
   let lastKey = "";
+  let lastSnap = ""; // the answer as last applied
   let lastSearch = "";
   let recheck = false; // the consent changed: the page's URL is read again
   let withdrawals = 0; // analytics withdrawn so far: a request that began before one does not come back
@@ -155,7 +156,7 @@ export function createPixel(config: PixelConfig): Pixel {
   function flush(): Promise<void> {
     if (timer !== undefined) { clearTimeout(timer); timer = undefined; }
     inflight = inflight.then(async () => {
-      while (sendable() && queue.length) {
+      while ((sync(), sendable()) && queue.length) {
         let events: ArchwayEvent[] = [];
         let result: "ok" | "retry" | "drop";
         const gone = withdrawals, lost = clickLoss;
@@ -184,11 +185,12 @@ export function createPixel(config: PixelConfig): Pixel {
   /** Calls the listeners of an event. `late` is a replay of a held event: only the listeners that waited for consent hear it. */
   const emit = (event: ArchwayEvent, late = false) => {
     if (!listenerCount) return;
-    const open = sendable();
+    let heard = event; // a listener may withdraw consent: the answer is checked before each one, and a later one gets what the answer allows
     for (const key of new Set([event.event_name, "all_events"])) {
       for (const l of [...(listeners.get(key) ?? [])]) {
-        if (late ? l.exempt : !l.exempt && !open) continue;
-        try { l.fn(event); } catch (error) { queueMicrotask(() => { throw error; }); } // one subscriber's mistake stops neither the others nor the send
+        if (late ? l.exempt : !l.exempt && !sendable()) continue;
+        if (!marketing() && heard.context.click_ids) { heard = noClicks(heard); markMoved(heard, event); }
+        try { l.fn(heard); } catch (error) { queueMicrotask(() => { throw error; }); } // one subscriber's mistake stops neither the others nor the send
       }
     }
   };
@@ -209,6 +211,7 @@ export function createPixel(config: PixelConfig): Pixel {
 
   /** Fixes an event's whole state at this moment and publishes it. */
   function capture(type: ArchwayEvent["type"], eventName: string, properties: Record<string, unknown>, opts: EventOptions = {}): ArchwayEvent {
+    sync();
     identity.touch();
     const q = win.location.search;
     if (!blocked() && (!identity.session.touch || recheck || (q && q !== lastSearch))) { identity.capture({ clickIds: parseClickIds(q), campaign: parseCampaign(q) }, recheck && q === lastSearch); lastSearch = q; recheck = false; } // a "no" to analytics captures no touch
@@ -242,6 +245,7 @@ export function createPixel(config: PixelConfig): Pixel {
 
   const apply = () => {
     last = readConsent();
+    lastSnap = JSON.stringify(last);
     recheck = true;
     const key = JSON.stringify([last.decided, last.categories, last.region]);
     const changed = lastKey !== "" && key !== lastKey; // the first read is the starting point, not a change
@@ -257,11 +261,14 @@ export function createPixel(config: PixelConfig): Pixel {
       held = held.map(adopt);
       if (!marketing()) for (let i = 0; i < queue.length; i++) queue[i] = noClicks(queue[i]!); // queued, unsent events lose click ids when marketing is withdrawn
       const waiting = held; held = [];
-      for (const e of waiting) emit(e, true); // the answer is "yes": replay, in order, what gated subscribers have not heard
+      for (const e of waiting) { if (!sendable()) break; emit(e, true); } // the answer is "yes": replay, in order, what gated subscribers have not heard; a callback that withdraws stops it
       if (changed && last.decided) capture("consent", "consent_changed", { action: "update" });
       schedule();
     }
   };
+  /** Reads the answer again: another tab may have changed it, and a tab that stays visible hears nothing. Once per step (an event, a request), never in a loop; a change is applied as if it had been announced. */
+  function sync() { const next = JSON.stringify(readConsent()); if (next !== lastSnap) apply(); }
+  const onShow = sync;
   const unsubscribeConsent = consentSource.subscribe(apply);
   apply();
 
@@ -269,7 +276,6 @@ export function createPixel(config: PixelConfig): Pixel {
   win.document.addEventListener("visibilitychange", onHide);
   win.addEventListener("pagehide", onHide);
   // Another tab may have changed the answer while this one slept: read it again when the page comes back. An unchanged answer does nothing.
-  const onShow = () => { if (JSON.stringify(readConsent()) !== JSON.stringify(last)) apply(); };
   const onVisible = () => { if (win.document.visibilityState === "visible") onShow(); };
   win.document.addEventListener("visibilitychange", onVisible);
   win.addEventListener("pageshow", onShow);
