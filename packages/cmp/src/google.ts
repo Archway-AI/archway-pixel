@@ -50,8 +50,9 @@ export function googleConsentPlugin(win: Window, opts: GoogleOptions = {}): CmpP
     if (change.initial) {
       const wait = Number.isInteger(opts.waitForUpdate) && opts.waitForUpdate! > 0 ? opts.waitForUpdate! : 500;
       // No `region` key: the CMP already resolved this visitor's region, and a region-scoped default that disagrees with Google's own geolocation would leave no default at all.
-      gtag("consent", "default", { ...googleConsentMode(state.rule.defaults, state.gpc), wait_for_update: wait });
-      if (state.choice) gtag("consent", "update", googleConsentMode(state.categories, state.gpc));
+      const defaults = googleConsentMode(state.rule.defaults, state.gpc), current = googleConsentMode(state.categories, state.gpc);
+      gtag("consent", "default", { ...defaults, wait_for_update: wait });
+      if (state.choice || JSON.stringify(current) !== JSON.stringify(defaults)) gtag("consent", "update", current); // a stored choice, or a refusal of an older revision, that differs from the defaults
       return;
     }
     gtag("consent", "update", googleConsentMode(state.categories, state.gpc));

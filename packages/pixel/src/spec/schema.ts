@@ -112,11 +112,20 @@ const DeviceContext = z.object({
   push_permission: z.enum(["granted", "denied", "provisional", "not_determined"]).optional(),
 }).meta({ id: "DeviceContext" });
 
+const AdId = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/);
+const Campaign = z.object({
+  source: z.string().optional(), medium: z.string().optional(), name: z.string().optional(), term: z.string().optional(), content: z.string().optional(),
+  utm_id: AdId.optional(), ad_id: AdId.optional(), adset_id: AdId.optional(), campaign_id: AdId.optional(), placement: AdId.optional(),
+}).meta({ id: "Campaign" });
+/** A touch starts a session, and each new campaign, ad or click URL within one. `referrer_origin` is null for a same-site referrer. */
+const Touch = z.object({ id, at: z.iso.datetime(), landing_path: z.string(), referrer_origin: z.string().nullable() }).meta({ id: "Touch" });
+
 /** `page_path` and `referrer_origin` are measurement.v1's sanitized route and referrer: no query string, no fragment. */
 export const Context = z.object({
   page_path: z.string(), referrer_origin: z.string().nullable(),
   page_title: z.string().optional(),
-  campaign: z.object({ source: z.string().optional(), medium: z.string().optional(), name: z.string().optional(), term: z.string().optional(), content: z.string().optional() }).optional(),
+  campaign: Campaign.optional().describe("The UTM fields and ad ids of the touch this event belongs to, whole: never mixed from two touches"),
+  touch: Touch.optional().describe("The visit or campaign URL this event belongs to"),
   click_ids: ClickIds.optional().describe("Present only when marketing consent was on at capture"),
   device: DeviceContext.optional(),
   user_agent: z.string(), locale: z.string(),

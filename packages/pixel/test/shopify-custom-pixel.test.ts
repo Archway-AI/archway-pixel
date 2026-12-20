@@ -104,6 +104,21 @@ describe("the permission model", () => {
     expect(w.seen).toEqual(["started"]);
   });
 
+  it("starts once, and hears a purchase once, when it finds a yes that another tab saved", () => {
+    let saved = answer({});
+    let told = saved;
+    // As @archwayai/cmp does: a read that finds a change made by another tab announces it on the document at once, inside the read.
+    const read = () => { if (told !== saved) { told = saved; document.dispatchEvent(new CustomEvent("archway:consent")); } return told; };
+    const quiet = createPixel({ collector: "/c", consent: { read, subscribe: () => () => undefined }, transport: async () => "ok", flushMs: 60_000 });
+    const layer = createShopifyAnalytics(quiet);
+    try {
+      saved = ALL; // the other tab saved; nothing told this one
+      handle = runCustomPixel(`window.seen.push('started'); analytics.subscribe('checkout_completed', () => { window.seen.push('purchase'); });`, { analytics: layer });
+      layer.publish("checkout_completed", { checkout: { order: { id: "1" } } } as never);
+      expect(w.seen).toEqual(["started", "purchase"]);
+    } finally { layer.destroy(); quiet.destroy(); }
+  });
+
   it("by default needs analytics and marketing (an app pixel's defaults): an analytics-only visitor gets nothing", () => {
     consent.set(answer({ analytics: true, saleOfData: true }));
     handle = runCustomPixel(GTM, { analytics });

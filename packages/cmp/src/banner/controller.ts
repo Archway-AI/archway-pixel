@@ -1,7 +1,6 @@
 // A framework-free banner state machine. Views: closed, first-layer, preferences.
 // Actions: acceptAll, rejectAll, save, withdraw, reopen (plus customize, toggle and escape for the UI).
 import type { Cmp } from "../cmp.ts";
-import { NONE } from "../types.ts";
 import type { Categories, Category } from "../types.ts";
 
 export type BannerView = "closed" | "first-layer" | "preferences";
@@ -21,7 +20,7 @@ export const visibleCategories = (model: "opt-in" | "opt-out"): Category[] => (m
 
 export function createBannerController(cmp: Cmp, messages: { saved: string; withdrawn: string; opened: string }): BannerController {
   const fromCmp = () => cmp.getState();
-  const draftFrom = () => ({ ...(fromCmp().choice ?? fromCmp().categories ?? NONE) });
+  const draftFrom = () => ({ ...fromCmp().categories }); // what applies now: a refusal of another revision or a GPC objection is off here too
   const base = () => { const s = fromCmp(); return { gpc: s.gpc, model: s.rule.model, decided: s.decided, hasChoice: s.choice !== null }; };
   let state: BannerState = { view: cmp.shouldShowBanner() ? "first-layer" : "closed", draft: draftFrom(), announcement: "", ...base() };
   const listeners = new Set<(s: BannerState) => void>();

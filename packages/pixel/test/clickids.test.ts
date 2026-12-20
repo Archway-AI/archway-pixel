@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { makeFbc, parseClickIds, withMetaCookies } from "../src/clickids.ts";
+import { makeFbc, parseCampaign, parseClickIds, withMetaCookies } from "../src/clickids.ts";
 
 beforeEach(() => document.cookie.split(";").forEach((c) => { document.cookie = `${c.split("=")[0]!.trim()}=; Max-Age=0; Path=/`; }));
 
@@ -10,6 +10,17 @@ describe("parseClickIds", () => {
   });
   it("ignores empty values and other parameters", () => {
     expect(parseClickIds("?gclid=&utm_source=x")).toEqual({});
+  });
+});
+
+describe("parseCampaign", () => {
+  it("reads the ad ids with no utm parameter, taking the first valid of fbadid, ad_id and tw_adid", () => {
+    expect(parseCampaign("?fbadid=a1&ad_id=a2&tw_adid=a3&adset_id=s_1&campaign_id=c-1&placement=feed&utm_id=u1")).toEqual({ ad_id: "a1", adset_id: "s_1", campaign_id: "c-1", placement: "feed", utm_id: "u1" });
+    expect(parseCampaign("?tw_adid=t9")).toEqual({ ad_id: "t9" });
+  });
+  it("drops an unfilled macro or a bad id and falls through to the next ad id parameter", () => {
+    expect(parseCampaign("?fbadid=%7B%7Bad.id%7D%7D&ad_id=real7&adset_id={{adset.id}}&placement=" + "x".repeat(65))).toEqual({ ad_id: "real7" });
+    expect(parseCampaign("?ad_id=has space&utm_source=x")).toEqual({ source: "x" });
   });
 });
 

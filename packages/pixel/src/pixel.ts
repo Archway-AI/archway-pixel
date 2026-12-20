@@ -9,8 +9,9 @@ import { parseCampaign, parseClickIds, withMetaCookies } from "./clickids.ts";
 import { capGpc, consentBlock, shopifyConsent } from "./consent.ts";
 import type { ConsentSnapshot, ConsentSource } from "./consent.ts";
 import { randomId } from "./cookies.ts";
-import { createIdentity } from "./identity.ts";
-import type { ClientIdSource } from "./identity.ts";
+import { createIdentity, eventTouch } from "./identity.ts";
+import type { ClientIdSource, Touch } from "./identity.ts";
+import { markMoved } from "./provenance.ts";
 import { PROTOCOL_VERSION, sanitizeId, SERVER_ONLY_EVENTS } from "./spec/names.ts";
 import { customProblem, trackProblem } from "./spec/validate.ts";
 import type { ArchwayBatch, ArchwayEvent, EventProperties, FamilyEventName } from "./spec/types.ts";
@@ -84,6 +85,8 @@ export type Pixel = {
   /** Where the client id came from: a cookie that was there, one this pixel wrote, or memory only. */
   readonly clientIdSource: ClientIdSource;
   readonly sessionId: string;
+  /** The newest touches (visits or campaign URLs), newest first: at most 10, none older than 28 days. Click ids are in them only with marketing consent. */
+  readonly touches: readonly Touch[];
   /** Events waiting for consent or for a send. */
   readonly pending: number;
   destroy(): void;
@@ -109,8 +112,15 @@ export function createPixel(config: PixelConfig): Pixel {
   const readConsent = () => capGpc(consentSource.read(), win);
   let last: ConsentSnapshot = readConsent();
   let lastKey = "";
+  let lastSnap = ""; // the answer as last applied
   let lastSearch = "";
+  let recheck = false; // the consent changed: the page's URL is read again
+  let withdrawals = 0; // analytics withdrawn so far: a request that began before one does not come back
+  let clickLoss = 0; // marketing or analytics withdrawn so far: a request that began before one comes back without click ids
 
+  const marketing = () => last.categories.marketing && !last.gpc;
+  /** An unsent event loses its click ids when marketing is not allowed. */
+  const noClicks = (e: ArchwayEvent): ArchwayEvent => (e.context.click_ids ? { ...e, context: { ...e.context, click_ids: undefined } } as ArchwayEvent : e);
   const sendable = () => last.decided && last.categories.analytics;
   const blocked = () => last.decided && !last.categories.analytics;
 
@@ -146,9 +156,10 @@ export function createPixel(config: PixelConfig): Pixel {
   function flush(): Promise<void> {
     if (timer !== undefined) { clearTimeout(timer); timer = undefined; }
     inflight = inflight.then(async () => {
-      while (sendable() && queue.length) {
+      while ((sync(), sendable()) && queue.length) {
         let events: ArchwayEvent[] = [];
         let result: "ok" | "retry" | "drop";
+        const gone = withdrawals, lost = clickLoss;
         try {
           events = take();
           const request = { protocol_version: PROTOCOL_VERSION, request_id: newId(), token: config.token, sent_at: new Date(now()).toISOString(), consent: consentBlock(last) } as const;
@@ -158,8 +169,8 @@ export function createPixel(config: PixelConfig): Pixel {
           result = "drop"; // an event that cannot be serialised or encoded (a cycle, a BigInt, a bad payload) is dropped, so it cannot stop every later send
         }
         if (result === "retry") {
-          if (!sendable()) return; // the visitor withdrew while the request was out: the events do not come back
-          queue.unshift(...events);
+          if (!sendable() || gone !== withdrawals) return; // the visitor withdrew while the request was out: the events do not come back
+          queue.unshift(...(marketing() && lost === clickLoss ? events : events.map(noClicks)));
           while (queue.length > maxQueue) queue.shift();
           backoff = Math.min((backoff || flushMs) * 2, 30_000);
           schedule();
@@ -174,11 +185,12 @@ export function createPixel(config: PixelConfig): Pixel {
   /** Calls the listeners of an event. `late` is a replay of a held event: only the listeners that waited for consent hear it. */
   const emit = (event: ArchwayEvent, late = false) => {
     if (!listenerCount) return;
-    const open = sendable();
+    let heard = event; // a listener may withdraw consent: the answer is checked before each one, and a later one gets what the answer allows
     for (const key of new Set([event.event_name, "all_events"])) {
       for (const l of [...(listeners.get(key) ?? [])]) {
-        if (late ? l.exempt : !l.exempt && !open) continue;
-        try { l.fn(event); } catch (error) { queueMicrotask(() => { throw error; }); } // one subscriber's mistake stops neither the others nor the send
+        if (l.exempt ? late : !sendable()) continue; // a replay is for the ones that waited; every one of them, however late in the list, is asked again
+        if (!marketing() && heard.context.click_ids) { heard = noClicks(heard); markMoved(heard, event); }
+        try { l.fn(heard); } catch (error) { queueMicrotask(() => { throw error; }); } // one subscriber's mistake stops neither the others nor the send
       }
     }
   };
@@ -199,29 +211,32 @@ export function createPixel(config: PixelConfig): Pixel {
 
   /** Fixes an event's whole state at this moment and publishes it. */
   function capture(type: ArchwayEvent["type"], eventName: string, properties: Record<string, unknown>, opts: EventOptions = {}): ArchwayEvent {
-    if (identity.touch(true)) lastSearch = "";
+    sync();
+    identity.touch();
     const q = win.location.search;
-    if (q && q !== lastSearch) { lastSearch = q; identity.capture({ clickIds: parseClickIds(q), campaign: parseCampaign(q) }, true); }
+    if (!blocked() && (!identity.session.touch || recheck || (q && q !== lastSearch))) { identity.capture({ clickIds: parseClickIds(q), campaign: parseCampaign(q) }, recheck && q === lastSearch); lastSearch = q; recheck = false; } // a "no" to analytics captures no touch
     const block = consentBlock(last);
     const t = now();
     const s = identity.session;
-    const campaign = Object.keys(s.campaign).length ? s.campaign : undefined;
-    const clickIds = block.ad_storage === "granted" ? withMetaCookies(win.document, s.clickIds, t, true, config.cookieDomain) : undefined;
+    const clickIds = block.ad_storage === "granted" && !blocked() ? withMetaCookies(win.document, s.clickIds, t, true, config.cookieDomain) : undefined;
     const event = {
       protocol_version: PROTOCOL_VERSION, event_id: opts.id ?? newId(), occurred_at: new Date(opts.occurredAt?.getTime() ?? t).toISOString(), sequence: identity.nextSequence(),
       tenant_id: config.tenantId ?? "default", source: "web", environment: config.environment ?? "production", build: config.build ?? "0",
       type, event_name: eventName,
       identity: { instance_id: identity.clientId, session_id: s.id, user_id: userId },
       context: {
-        page_path: win.location.pathname, referrer_origin: origin(win.document.referrer), page_title: win.document.title || undefined, campaign, click_ids: clickIds,
+        page_path: win.location.pathname, referrer_origin: origin(win.document.referrer), page_title: win.document.title || undefined, ...eventTouch(s.touch), click_ids: clickIds,
         user_agent: win.navigator.userAgent, locale: win.navigator.language, library: { name: "@archwayai/pixel", version: VERSION },
       },
       consent: block, properties,
     } as ArchwayEvent;
     emit(event);
-    if (!sendable() && !blocked()) { held.push(event); while (held.length > maxQueue) held.shift(); } // the answer is unknown: gated subscribers hear it when it is
+    // A subscriber may have changed the answer inside emit(): look again. Analytics withdrawn: nothing is queued. Marketing withdrawn: the queued copy loses its click ids.
+    const kept = marketing() ? event : noClicks(event);
+    if (kept !== event) markMoved(kept, event);
+    if (!sendable() && !blocked()) { held.push(kept); while (held.length > maxQueue) held.shift(); } // the answer is unknown: gated subscribers hear it when it is
     if (!blocked()) {
-      queue.push(event);
+      queue.push(kept);
       while (queue.length > maxQueue) queue.shift();
       schedule();
     }
@@ -230,33 +245,40 @@ export function createPixel(config: PixelConfig): Pixel {
 
   const apply = () => {
     last = readConsent();
-    lastSearch = "";
+    lastSnap = JSON.stringify(last);
+    recheck = true;
     const key = JSON.stringify([last.decided, last.categories, last.region]);
     const changed = lastKey !== "" && key !== lastKey; // the first read is the starting point, not a change
     lastKey = key;
-    if (blocked()) { queue.length = 0; held = []; identity.forget(); return; }
+    if (!last.decided) identity.suspend(); // unknown again: nothing more is stored; queued events wait, and the stored record is left as it is
+    if (blocked()) { withdrawals++; clickLoss++; queue.length = 0; held = []; identity.forget(); return; }
     if (sendable()) {
-      const marketing = last.categories.marketing && !last.gpc;
-      identity.persist(marketing);
-      if (!marketing) {
-        identity.dropClickIds();
-        for (let i = 0; i < queue.length; i++) {
-          const ctx = queue[i]!.context;
-          if (ctx.click_ids) queue[i] = { ...queue[i]!, context: { ...ctx, click_ids: undefined } } as ArchwayEvent; // queued, unsent events lose click ids when marketing is withdrawn
-        }
-      }
+      if (!marketing()) clickLoss++;
+      const move = identity.persist(marketing());
+      const moved = new Map<ArchwayEvent, ArchwayEvent>(); // events captured before the answer move to the stored session, as new events: the queue and the held list share them
+      const adopt = (e: ArchwayEvent) => { let n = moved.get(e); if (!n) { n = move(e); if (n !== e) markMoved(n, e); moved.set(e, n); } return n; };
+      for (let i = 0; i < queue.length; i++) queue[i] = adopt(queue[i]!);
+      held = held.map(adopt);
+      if (!marketing()) for (let i = 0; i < queue.length; i++) queue[i] = noClicks(queue[i]!); // queued, unsent events lose click ids when marketing is withdrawn
       const waiting = held; held = [];
-      for (const e of waiting) emit(e, true); // the answer is "yes": replay, in order, what gated subscribers have not heard
+      for (const e of waiting) { if (!sendable()) break; emit(e, true); } // the answer is "yes": replay, in order, what gated subscribers have not heard; a callback that withdraws stops it
       if (changed && last.decided) capture("consent", "consent_changed", { action: "update" });
       schedule();
     }
   };
+  /** Reads the answer again: another tab may have changed it, and a tab that stays visible hears nothing. Once per step (an event, a request), never in a loop; a change is applied as if it had been announced. */
+  function sync() { const next = JSON.stringify(readConsent()); if (next !== lastSnap) apply(); }
+  const onShow = sync;
   const unsubscribeConsent = consentSource.subscribe(apply);
   apply();
 
   const onHide = () => { if (win.document.visibilityState === "hidden") { unloading = true; void flush().finally(() => { unloading = false; }); } };
   win.document.addEventListener("visibilitychange", onHide);
   win.addEventListener("pagehide", onHide);
+  // Another tab may have changed the answer while this one slept: read it again when the page comes back. An unchanged answer does nothing.
+  const onVisible = () => { if (win.document.visibilityState === "visible") onShow(); };
+  win.document.addEventListener("visibilitychange", onVisible);
+  win.addEventListener("pageshow", onShow);
 
   return {
     track: ((name: string, properties: Record<string, unknown> = {}, opts?: EventOptions) => {
@@ -293,15 +315,18 @@ export function createPixel(config: PixelConfig): Pixel {
       return () => { if (set.delete(entry)) listenerCount -= 1; };
     },
     flush,
-    get consent() { return last; },
+    get consent() { sync(); return last; }, // the answer now: another tab may have changed it since the last event
     get clientId() { return identity.clientId; },
     get clientIdSource() { return identity.clientIdSource; },
     get sessionId() { return identity.session.id; },
+    get touches() { return identity.touches; },
     get pending() { return queue.length; },
     destroy() {
       unsubscribeConsent();
       win.document.removeEventListener("visibilitychange", onHide);
       win.removeEventListener("pagehide", onHide);
+      win.document.removeEventListener("visibilitychange", onVisible);
+      win.removeEventListener("pageshow", onShow);
       if (timer !== undefined) clearTimeout(timer);
       queue.length = 0;
       held = [];

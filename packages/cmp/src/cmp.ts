@@ -1,6 +1,6 @@
 // The CMP core: resolves the region rule, loads the stored choice, applies GPC, and publishes every change to the shared signals.
 // Every call into the page is guarded; an error is reported through `onError` and never stops the page or a pixel event.
-import { readConsentCookieAndGpc, packCategories, packUnset, unpackCategories, unpackUnset, writeConsentCookie, CONSENT_COOKIE } from "./cookie.ts";
+import { cookieWrites, parseConsentCookie, readCookie, packCategories, packUnset, unpackCategories, unpackUnset, writeConsentCookie, CONSENT_COOKIE } from "./cookie.ts";
 import type { StoredConsent } from "./cookie.ts";
 import { gpcObjection, readGpc } from "./gpc.ts";
 import { googleConsentPlugin } from "./google.ts";
@@ -11,7 +11,7 @@ import { resolveRegion, ruleForRegion } from "./region.ts";
 import type { RegionOverrides } from "./region.ts";
 import { headlessFields, installCustomerPrivacy, toShopifyConsent, visitorConsentDetail } from "./shopify.ts";
 import type { HeadlessFields, NativeCustomerPrivacy, SetTrackingConsentInput } from "./shopify.ts";
-import { deriveState } from "./state.ts";
+import { deriveState, withRefusals } from "./state.ts";
 import type { ConsentState } from "./state.ts";
 import { ALL, CATEGORIES, NONE } from "./types.ts";
 import type { Categories, Category, ConsentAction, ConsentSource } from "./types.ts";
@@ -84,11 +84,10 @@ export type CmpPlugin = (state: ConsentState, change: { action: ConsentAction | 
 export function createCmp(config: CmpConfig = {}, win: Window = window, extraPlugins: CmpPlugin[] = []): Cmp {
   const record = typeof config.recordConsent === "string" ? { endpoint: config.recordConsent } : config.recordConsent;
   const clock = () => (config.now ? config.now() : Date.now());
-  const plugins: CmpPlugin[] = [
-    ...(config.google === false ? [] : [googleConsentPlugin(win, config.google ?? {})]),
-    ...(record?.endpoint ? [recordConsentPlugin(win, record, { shop: config.shop, tenant: config.tenant, customerId: config.customerId }, clock)] : []),
-    ...extraPlugins,
-  ];
+  const consumers: CmpPlugin[] = [...(config.google === false ? [] : [googleConsentPlugin(win, config.google ?? {})])];
+  const recorder: CmpPlugin[] = record?.endpoint ? [recordConsentPlugin(win, record, { shop: config.shop, tenant: config.tenant, customerId: config.customerId }, clock)] : [];
+  const plugins: CmpPlugin[] = [...consumers, ...recorder, ...extraPlugins];
+  const notify: CmpPlugin[] = [...consumers, ...extraPlugins]; // told of an answer another tab saved; the record is written by the tab that saved it
   const onError = (error: unknown, where: string) => { try { config.onError?.(error, where); } catch { /* the reporter itself failed */ } };
   const guard = <T>(where: string, fn: () => T, fallback: T): T => { try { return fn(); } catch (e) { onError(e, where); return fallback; } };
   const now = () => guard("clock", () => (config.now ? config.now() : Date.now()), Date.now());
@@ -98,28 +97,70 @@ export function createCmp(config: CmpConfig = {}, win: Window = window, extraPlu
 
   const region = guard("region", () => resolveRegion(config.region, win), null);
   const rule = guard("region rule", () => ruleForRegion(region, config.regionOverrides), ruleForRegion(null));
-  const { stored, gpc: storedGpc } = guard("cookie read", () => readConsentCookieAndGpc(doc, { policyRevision, now: now(), name: cookieOpts.name, maxAgeDays: cookieOpts.maxAgeDays }), { stored: null, gpc: undefined });
+  const readOpts = () => ({ policyRevision, now: now(), maxAgeDays: cookieOpts.maxAgeDays });
+  const initial = guard("cookie read", () => { const raw = readCookie(doc, cookieOpts.name); return { raw, ...parseConsentCookie(raw, readOpts()) }; }, { raw: null as string | null, stored: null, other: null, gpc: undefined });
+  const storedGpc = initial.gpc;
   const objection = gpcObjection(guard("gpc", () => readGpc(win.navigator), false), storedGpc, now());
-  const gpcAt = objection.observedAt;
+  let gpcAt = objection.observedAt; // the objection's time: refreshed from the cookie with the choice, and kept by every save
   const newGpc = objection.active && gpcObjection(false, storedGpc, now()).active === false;
 
   // A choice made under a different regional rule carries over into an opt-in rule only if it was a full refusal.
   // Into an opt-out rule it always carries: dropping it would restore all-granted defaults over the visitor's objections.
-  let choice: Categories | null = stored?.c ? unpackCategories(stored.c) : null;
-  if (choice && stored && stored.rl !== rule.id && rule.model === "opt-in" && !sameCategories(choice, NONE)) choice = null;
-
-  let state = deriveState({ rule, region, choice, unset: choice ? unpackUnset(stored?.u) : [], gpc: objection.active, policyRevision, source: choice ? "cookie" : "default", action: choice ? "load" : null, updatedAt: choice ? stored!.t : null });
+  const carried = (from: StoredConsent): Categories | null => {
+    const choice = from.c ? unpackCategories(from.c) : null;
+    return choice && from.rl !== rule.id && rule.model === "opt-in" && !sameCategories(choice, NONE) ? null : choice;
+  };
+  /** What a cookie of another policy revision can still say: a refusal. Its grants do not count under this revision. */
+  const refusals = (other: StoredConsent | null, held: Categories | null): Categories | null => {
+    return other?.c ? withRefusals(unpackCategories(other.c), held) : held;
+  };
+  let refused: Categories | null = null; // refusals read from a cookie of another revision, kept until the visitor answers under this one
+  let carriedFrom: StoredConsent | null = null; // that cookie: a write that holds no answer of this revision keeps its refusals
+  const resolve = (stored: StoredConsent | null, other: StoredConsent | null, gpc: boolean, held?: ConsentState): ConsentState => {
+    refused = stored ? null : refusals(other, refused);
+    carriedFrom = stored ? null : other?.c ? other : carriedFrom;
+    if (!stored && held) return deriveState({ ...held, refused, gpc });
+    const choice = stored ? carried(stored) : null;
+    return deriveState({ rule, region, choice, refused, unset: choice ? unpackUnset(stored?.u) : [], gpc, policyRevision, source: choice ? "cookie" : "default", action: choice ? "load" : null, updatedAt: choice ? stored!.t : null });
+  };
+  let state = resolve(initial.stored, initial.other, objection.active);
+  let seen = initial.raw; // the cookie as this instance last read or wrote it
   const listeners = new Set<(s: ConsentState) => void>();
   let shopifyInstall: ReturnType<typeof installCustomerPrivacy> | undefined;
   let forwarding = false;
+  let syncing = false;
 
   const persist = () => guard("cookie write", () => {
-    const value: StoredConsent = { v: 1, rev: policyRevision, c: state.choice ? packCategories(state.choice) : null, rg: state.regionCode, rl: rule.id, t: state.updatedAt ?? now(), act: state.action ?? "load" };
+    // With no answer of this revision, the cookie keeps the refusal of the revision that gave it: a new GPC time must not erase it.
+    const value: StoredConsent = !state.choice && refused && carriedFrom ? { ...carriedFrom, c: packCategories(refused) } : { v: 1, rev: policyRevision, c: state.choice ? packCategories(state.choice) : null, rg: state.regionCode, rl: rule.id, t: state.updatedAt ?? now(), act: state.action ?? "load" };
     const u = packUnset(state.unset);
     if (u) value.u = u;
     if (gpcAt !== undefined) value.gpc = gpcAt;
     writeConsentCookie(doc, value, cookieOpts);
+    seen = readCookie(doc, cookieOpts.name);
   }, undefined);
+  const sameAnswer = (a: ConsentState, b: ConsentState) => a.decided === b.decided && a.gpc === b.gpc && CATEGORIES.every((c) => a.categories[c] === b.categories[c]);
+  /** The one place that reads the shared cookie. Another instance (another tab of the shop, or a page restored from the back/forward cache) may have saved an answer or an objection: every read and every save starts here.
+   *  A new answer is published to the listeners, Google Consent Mode and the page's events once, as a local change is; it is not recorded again (the tab that made it did). */
+  const sync = () => guard("cookie sync", () => {
+    if (syncing || !doc) return;
+    const raw = readCookie(doc, cookieOpts.name);
+    if (raw === seen) return;
+    seen = raw;
+    const read = parseConsentCookie(raw, readOpts());
+    if (read.gpc !== undefined && (gpcAt === undefined || read.gpc > gpcAt)) gpcAt = read.gpc;
+    const objection = gpcObjection(readGpc(win.navigator), gpcAt, now());
+    gpcAt = objection.observedAt;
+    const before = state;
+    state = resolve(read.stored, read.other, objection.active, before); // no valid answer of this revision: the answer this instance holds stands
+    if (sameAnswer(before, state)) return;
+    syncing = true;
+    try { publish(state.action, false, state.source, true); } finally { syncing = false; }
+  }, undefined);
+
+  /** The Shopify-compatible reader asks several questions in a row for one consent read: the cookie is read once for them, and again after any write or in the next task. */
+  let fresh = -1;
+  const syncOnce = () => { if (fresh === cookieWrites) return; fresh = cookieWrites; queueMicrotask(() => { fresh = -1; }); sync(); };
 
   const dispatch = (name: string, detail: unknown) => guard(`event ${name}`, () => { doc?.dispatchEvent(new CustomEvent(name, { detail })); }, undefined);
 
@@ -150,15 +191,17 @@ export function createCmp(config: CmpConfig = {}, win: Window = window, extraPlu
     }
   };
 
-  const publish = (action: ConsentAction | null, initial: boolean, source: ConsentSource) => {
-    for (const plugin of plugins) guard("plugin", () => plugin(state, { action, initial, source }), undefined);
-    if (state.choice && !initial) dispatch("visitorConsentCollected", visitorConsentDetail(state.categories)); // Shopify publishes it when consent is collected, not on every page load; `archway:consent` below still fires at load
+  const publish = (action: ConsentAction | null, initial: boolean, source: ConsentSource, synced = false) => {
+    for (const plugin of synced ? notify : plugins) guard("plugin", () => plugin(state, { action, initial, source }), undefined);
+    if (state.choice && !initial && !synced) dispatch("visitorConsentCollected", visitorConsentDetail(state.categories)); // Shopify publishes it when consent is collected, not on every page load; `archway:consent` below still fires at load
     dispatch("archway:consent", { ...state, initial });
     guard("onChange", () => config.onChange?.(state), undefined);
     for (const l of [...listeners]) guard("listener", () => l(state), undefined);
   };
 
   const apply = (next: Categories, action: ConsentAction, opts: SaveOptions = {}, unset: readonly Category[] = []) => {
+    sync();
+    refused = null; // the visitor answers under this revision
     const source = opts.source ?? "banner";
     state = deriveState({ rule, region, choice: { ...next }, unset, gpc: state.gpc, policyRevision, source, action, updatedAt: now() });
     persist();
@@ -168,12 +211,13 @@ export function createCmp(config: CmpConfig = {}, win: Window = window, extraPlu
 
   const cmp: Cmp = {
     config,
-    getState: () => state,
+    getState: () => { sync(); return state; },
     subscribe(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
     acceptAll: (opts) => guard("acceptAll", () => apply(ALL, "accept_all", opts), undefined),
     rejectAll: (opts) => guard("rejectAll", () => apply(NONE, "reject_all", opts), undefined),
     save: (categories, opts = {}) => guard("save", () => {
-      const base = state.choice ?? state.rule.defaults; // before a choice, what applies is the region's default (all on where opt-out), not "off"
+      sync(); // a partial save builds on the answer as it is now, not as this instance last saw it
+      const base = withRefusals(state.choice ?? state.rule.defaults, refused); // before a choice, what applies is the region's default (all on where opt-out), not "off"; a refusal of another revision stays unless this call says yes
       const next: Categories = { analytics: categories.analytics ?? base.analytics, marketing: categories.marketing ?? base.marketing, preferences: categories.preferences ?? base.preferences, saleOfData: categories.saleOfData ?? base.saleOfData };
       const before = state.choice ? state.unset : CATEGORIES; // with no choice yet, nothing has been specified
       const unset = before.filter((c) => categories[c] === undefined);
@@ -186,7 +230,7 @@ export function createCmp(config: CmpConfig = {}, win: Window = window, extraPlu
 
   if (config.shopify?.install !== false) {
     shopifyInstall = guard("shopify install", () => installCustomerPrivacy(win, {
-      state: () => state,
+      state: () => { syncOnce(); return state; },
       setTrackingConsent(input: SetTrackingConsentInput) {
         const pick = (v: unknown) => (typeof v === "boolean" ? v : undefined);
         cmp.save({ analytics: pick(input.analytics), marketing: pick(input.marketing), preferences: pick(input.preferences), saleOfData: pick(input.sale_of_data) }, { source: "api", headless: headlessFields(input), metafields: input.metafields });
