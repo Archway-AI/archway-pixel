@@ -182,6 +182,8 @@ Subscribers follow the same rule, as Shopify's web pixels do. `pixel.subscribe`,
 
 Withdrawal is complete. When the visitor withdraws analytics, the pixel removes the stored session and touches, `_archway_cid`, `_fbc` and `_fbp`, whichever page wrote them. When the visitor withdraws only marketing, it removes `_fbc` and `_fbp`, and the click ids from the session and the stored touches. The one exception is an `_archway_cid` that the server marks as its own with an `_archway_cid_server=1` cookie (`docs/collector-gaps.md`).
 
+Private addresses. On account, order, checkout and cart pages the address holds a private code (`/account/reset/<id>/<token>`, `/orders/<token>`, `/checkouts/<token>`, `/cart/c/<token>`). Everything the pixel sends, and every event `pixel.subscribe` hears, `context.page_path` and `touch.landing_path` alike, keeps only the first segment after an optional locale and shop number (`/account`, `/orders`), and `page_title` is left out. These pages count as page views but group together in a report. `@archwayai/pixel/in-app` still matches `urlGlob` on the real path, on the page. The Shopify-shaped `analytics` subscribers and custom pixels keep the `context.document.location` Shopify defines, which is the real address; it stays on the page unless your own pixel code sends it.
+
 By default the pixel reads `window.Shopify.customerPrivacy` (the Customer Privacy API), which `@archwayai/cmp` implements and which Shopify's own banner implements too. Both work. Global Privacy Control caps marketing and data sale for every source, including `staticConsent` and `manualConsent`. You can pass your own source: `staticConsent(true)`, `manualConsent()` and `shopifyConsent()` are exported from the core.
 
 ## Size

@@ -67,7 +67,7 @@ const readTouch = (v: unknown): Stored[] => {
   return okId(t.id) && okId(t.sid) && typeof t.landing_path === "string" && typeof t.at === "string" && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(t.at) && Number.isFinite(Date.parse(t.at))
     ? [{ id: t.id, sid: t.sid, at: t.at, landing_path: safePath(t.landing_path), referrer_origin: typeof t.referrer_origin === "string" ? t.referrer_origin : null, campaign: readCampaign(t.campaign), click_ids: readIds(t.click_ids) }] : [];
 };
-/** A landing path that can hold a secret (a password reset, an order or checkout token, a cart key) is kept only up to its account, orders, checkouts or cart segment. That segment may follow a locale (`/zh-Hant-TW`, `/en-us`) and a shop number, in
+/** Every path that leaves the pixel goes through this (a landing path, an event's page path). One that can hold a secret (a password reset, an order or checkout token, a cart key) is kept only up to its account, orders, checkouts or cart segment. That segment may follow a locale (`/zh-Hant-TW`, `/en-us`) and a shop number, in
  *  any form a locale takes; a path that only contains one of these words after `/products`, `/collections`, `/pages` or `/blogs` is not cut. */
 const PREFIX = /^(?:[a-z]{2,3}(?:-[a-z0-9]{2,8}){0,2}|\d+)$/i;
 export const safePath = (path: string): string => {
