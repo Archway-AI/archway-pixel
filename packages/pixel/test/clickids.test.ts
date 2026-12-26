@@ -14,6 +14,20 @@ describe("parseClickIds", () => {
 });
 
 describe("parseCampaign", () => {
+  it("does not carry click tokens inside campaign labels", () => {
+    expect(parseCampaign("?utm_source=ig&utm_campaign=sale?fbclid=discard&utm_content=label%3Fgclid%3Ddiscard")).toEqual({ source: "ig" });
+    expect(parseCampaign("?UTM_SOURCE=fb?ScCid=discard&utm_source=ig&UTM_CAMPAIGN=sale%253Ffbclid%253Ddiscard&UTM_CONTENT=buyer%40example.test")).toEqual({ source: "ig" });
+  });
+  it("preserves exact ad digits when fbclid starts with another question mark", () => {
+    const id = "120200000000000013";
+    for (const key of ["fbadid", "AD_ID", "tw_adid"]) {
+      const search = `?UTM_SOURCE=ig&${key}=${id}?FBCLID=discard&utm_medium=paid`;
+      expect(parseCampaign(search)).toEqual({ source: "ig", medium: "paid", ad_id: id });
+      expect(parseClickIds(search)).toEqual({});
+    }
+    expect(parseCampaign(`?fbadid=invalid?fbclid=x&ad_id=${id}?token=private&tw_adid=123?fbclid=x&campaign_id=${id}?fbclid=x`)).toEqual({});
+    expect(parseCampaign(`?ad_id=lower&fbadid={{ad.id}}&FBADID=${id}&fbadid=later`)).toEqual({ ad_id: id });
+  });
   it("reads the ad ids with no utm parameter, taking the first valid of fbadid, ad_id and tw_adid", () => {
     expect(parseCampaign("?fbadid=a1&ad_id=a2&tw_adid=a3&adset_id=s_1&campaign_id=c-1&placement=feed&utm_id=u1")).toEqual({ ad_id: "a1", adset_id: "s_1", campaign_id: "c-1", placement: "feed", utm_id: "u1" });
     expect(parseCampaign("?tw_adid=t9")).toEqual({ ad_id: "t9" });
