@@ -7,32 +7,46 @@ import { deleteCookie, readCookie, writeCookie } from "./cookies.ts";
 export type Campaign = NonNullable<EventContext["campaign"]>;
 
 /** URL parameter -> the key it is stored under. */
-export const CLICK_ID_PARAMS = {
-  gclid: "gclid", gbraid: "gbraid", wbraid: "wbraid", // Google Ads
-  fbclid: "fbclid", // Meta
-  ttclid: "ttclid", // TikTok
-  epik: "epik", // Pinterest
-  ScCid: "sccid", sclid: "sclid", // Snapchat
-  msclkid: "msclkid", // Microsoft Ads
-  twclid: "twclid", // X
-  rdt_cid: "rdt_cid", // Reddit
-  _kx: "kx", kx: "kx", // Klaviyo
-  aleid: "aleid", alart: "alart", // AppLovin (Axon). `aleid` is its click id; `alart` is a second tracking parameter whose meaning AppLovin does not document (docs/compat.md section 7).
-} as const;
+const PARAMS = ["gclid", "gbraid", "wbraid", "fbclid", "ttclid", "epik", "ScCid", "sclid", "msclkid", "twclid", "rdt_cid", "_kx", "kx", "aleid", "alart"] as const;
+const storedKey = (key: string) => (key === "_kx" ? "kx" : key) as ClickIdKey;
+const clickIdMap = () => Object.fromEntries(PARAMS.map(k => [k, storedKey(k.toLowerCase())]));
+export const CLICK_ID_PARAMS = /* @__PURE__ */ clickIdMap() as {
+  readonly [K in typeof PARAMS[number]]: K extends "_kx" ? "kx" : Lowercase<K>
+};
 export type ClickIdKey = (typeof CLICK_ID_PARAMS)[keyof typeof CLICK_ID_PARAMS];
 /** The stored click ids, plus cookie-backed ids aligned with the 19-key Archway Event Spec v1 union. */
 export type ClickIds = Partial<Record<ClickIdKey | "fbc" | "fbp" | "ga" | "gcl_aw" | "ttp", string>>;
 
-/** The click ids named in a URL's query string. */
+type Fields = Record<string, unknown>;
+
+/** The click ids named in a URL's query string. The newest value of a repeated key wins. */
 export function parseClickIds(search: string): Partial<Record<ClickIdKey, string>> {
-  const out: Partial<Record<ClickIdKey, string>> = {};
-  if (search) {
-    const q = new Map<string, string>();
-    for (const [k, v] of new URLSearchParams(search)) q.set(k.toLowerCase(), v); // Snapchat documents `ScCid`; match any case
-    for (const p of Object.keys(CLICK_ID_PARAMS)) {
-      const v = q.get(p.toLowerCase());
-      if (v) out[CLICK_ID_PARAMS[p as keyof typeof CLICK_ID_PARAMS]] = v.slice(0, 512);
+  return clickIdsOf(new URLSearchParams(search));
+}
+
+function readFields(input: Fields | URLSearchParams, campaign: boolean) {
+  const fields: Record<string, string> = {};
+  for (const [name, v] of input instanceof URLSearchParams ? input : Object.entries(input)) {
+    const k = name.toLowerCase();
+    if (typeof v !== "string") continue;
+    if (campaign) {
+      if (fields[k]) continue;
+      // URLSearchParams already decoded the value. A second encoding can hide a click ID or email.
+      if (AD_PARAMS.includes(k) ? !AD_ID.test(v) : /@|[?&#].*=|%[\da-f]{2}/is.test(v)) continue;
     }
+    fields[k] = v;
+  }
+  return fields;
+}
+
+export function clickIdsOf(input: Fields | URLSearchParams): Partial<Record<ClickIdKey, string>> {
+  const fields = readFields(input, false);
+  const out: Partial<Record<ClickIdKey, string>> = {};
+  for (const key of PARAMS) {
+    const k = key.toLowerCase();
+    const name = storedKey(k);
+    const v = fields[k];
+    if (v) out[name] = v.slice(0, 512);
   }
   return out;
 }
@@ -69,22 +83,25 @@ export function clearMetaCookies(doc: Document, domain?: string): void {
 }
 
 const AD_ID = /^[\w-]{1,64}$/; // an id is letters, digits, `_` and `-`: an unfilled `{{ad.id}}` macro is not one
-/** The ad parameters, in the order they are tried. `fbadid` (Meta), `ad_id` and `tw_adid` (X) all fill `ad_id`: the first valid one wins. */
+/** The ad parameters, in the order they are tried. `fbadid` (Meta), `ad_id` and `tw_adid` (Triple Whale) all fill `ad_id`: the first valid one wins. */
 const AD_PARAMS = ["utm_id", "fbadid", "ad_id", "tw_adid", "adset_id", "campaign_id", "placement"];
-/** The campaign block of an event's context: UTM fields, and the ad behind the click. A value that is not a valid id is dropped. */
+
+/** Keep the first valid value per alias, then apply the platform order. */
 export function parseCampaign(search: string): Campaign {
+  // Some redirects append ?fbclid instead of &fbclid. Repair only bare numeric ad IDs.
+  const query = search.replace(/(^\??|&)((?:fbadid|ad_id|tw_adid)=\d{15,20})\?fbclid=[^&]*/gi, "$1$2");
+  return campaignOf(new URLSearchParams(query));
+}
+
+export function campaignOf(input: URLSearchParams | Fields): Campaign {
+  const fields = readFields(input, true);
+  const url = input instanceof URLSearchParams;
   const out: Record<string, string> = {};
-  if (/utm_|ad|campaign_id|placement|%/.test(search)) { // a cheap test before parsing: most URLs carry none of these
-    const q = new URLSearchParams(search);
-    for (const k of ["source", "medium", "campaign", "term", "content"] as const) {
-      const v = q.get(`utm_${k}`);
-      if (v) out[k === "campaign" ? "name" : k] = v.slice(0, 256).replace(/[\uD800-\uDBFF]$/, "");
-    }
-    for (const k of AD_PARAMS) {
-      const v = q.get(k), to = k.endsWith("adid") ? "ad_id" : k;
-      if (v && !out[to] && AD_ID.test(v)) out[to] = v;
-    }
-    if (out.placement && Object.keys(out).length === 1) delete out.placement; // a placement alone is an internal link, not a campaign
+  for (const k of ["source", "medium", "name", "term", "content", ...AD_PARAMS]) {
+    const to = k.endsWith("adid") ? "ad_id" : k;
+    const v = fields[url && !AD_PARAMS.includes(k) ? "utm_" + (k === "name" ? "campaign" : k) : k];
+    if (v && !out[to]) out[to] = v.slice(0, 256).replace(/[\uD800-\uDBFF]$/, "");
   }
+  if (out.placement && Object.keys(out).length === 1) delete out.placement;
   return out;
 }

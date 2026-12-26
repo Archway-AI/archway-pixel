@@ -2,8 +2,7 @@
 // from one URL and are never mixed with another's. Once analytics is allowed, storage holds the one record (session and touches): every operation loads it, changes it
 // and saves it at once, so a tab never writes its own memory over what another tab wrote. The server may set the cookie on the shop's own domain (that survives Safari's
 // script-cookie limits); the pixel reads it first and only makes one itself when the server did not. Until analytics is allowed, ids live in memory.
-import { clearMetaCookies } from "./clickids.ts";
-import { parseCampaign, parseClickIds } from "./clickids.ts";
+import { campaignOf, clearMetaCookies, clickIdsOf } from "./clickids.ts";
 import type { Campaign, ClickIds } from "./clickids.ts";
 import type { ArchwayEvent, EventContext } from "./spec/types.ts";
 import { deleteCookie, randomId, readCookie, writeCookie } from "./cookies.ts";
@@ -57,15 +56,11 @@ const obj = (v: unknown): Record<string, unknown> => (v && typeof v === "object"
 const okId = (v: unknown): v is string => typeof v === "string" && /^[A-Za-z0-9][\w.:-]{0,127}$/.test(v);
 const has = (o: object) => Object.keys(o).length > 0;
 const eq = (a: object, b: object) => JSON.stringify(a) === JSON.stringify(b);
-const query = (v: unknown, rename = (k: string) => k) => new URLSearchParams(Object.entries(obj(v)).flatMap(([k, x]) => (typeof x === "string" ? [[rename(k), x]] : []))).toString();
-/** Stored click ids and campaign are read back through the URL parsers, so what comes out is as clean as what a landing URL gives. */
-const readIds = (v: unknown): ClickIds => parseClickIds(query(v));
-const readCampaign = (v: unknown): Campaign => parseCampaign(query(v, (k) => (/^(source|medium|name|term|content)$/.test(k) ? `utm_${k === "name" ? "campaign" : k}` : k)));
 /** A stored touch is read field by field, and a touch the event schema would refuse is dropped. */
 const readTouch = (v: unknown): Stored[] => {
   const t = obj(v);
   return okId(t.id) && okId(t.sid) && typeof t.landing_path === "string" && typeof t.at === "string" && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(t.at) && Number.isFinite(Date.parse(t.at))
-    ? [{ id: t.id, sid: t.sid, at: t.at, landing_path: safePath(t.landing_path), referrer_origin: typeof t.referrer_origin === "string" ? t.referrer_origin : null, campaign: readCampaign(t.campaign), click_ids: readIds(t.click_ids) }] : [];
+    ? [{ id: t.id, sid: t.sid, at: t.at, landing_path: safePath(t.landing_path), referrer_origin: typeof t.referrer_origin === "string" ? t.referrer_origin : null, campaign: campaignOf(obj(t.campaign)), click_ids: clickIdsOf(obj(t.click_ids)) }] : [];
 };
 /** Every path that leaves the pixel goes through this (a landing path, an event's page path). One that can hold a secret (a password reset, an order or checkout token, a cart key) is kept only up to its account, orders, checkouts or cart segment. That segment may follow a locale (`/zh-Hant-TW`, `/en-us`) and a shop number, in
  *  any form a locale takes; a path that only contains one of these words after `/products`, `/collections`, `/pages` or `/blogs` is not cut. */
@@ -105,7 +100,7 @@ export function createIdentity(o: { doc: Document; now: () => number; sessionMs:
     let v: Record<string, unknown>;
     try { v = obj(JSON.parse(text ?? "null")); } catch { return null; }
     return okId(v.id) && typeof v.last === "number" && Number.isFinite(v.last)
-      ? kept({ id: v.id, last: v.last, seq: Number.isSafeInteger(v.seq) && (v.seq as number) >= 0 ? v.seq as number : 0, clickIds: readIds(v.clickIds), touches: Array.isArray(v.touches) ? v.touches.flatMap(readTouch) : [] }) : null; // an old session has no touches
+      ? kept({ id: v.id, last: v.last, seq: Number.isSafeInteger(v.seq) && (v.seq as number) >= 0 ? v.seq as number : 0, clickIds: clickIdsOf(obj(v.clickIds)), touches: Array.isArray(v.touches) ? v.touches.flatMap(readTouch) : [] }) : null; // an old session has no touches
   };
   const read = (): string | null | undefined => { try { const s = storage(); return s ? s.getItem(KEY) : undefined; } catch { return undefined; } }; // undefined: storage does not work
   const current = () => rec.touches.filter((t) => t.sid === rec.id).pop() ?? null;
