@@ -9,6 +9,7 @@ on:
         options:
           - pixel
           - cmp
+          - pixel-config
           - all
         default: all
       dry_run:
@@ -55,4 +56,7 @@ jobs:
           fi
           if [ "${{ inputs.package }}" = "cmp" ] || [ "${{ inputs.package }}" = "all" ]; then
             publish_one packages/cmp
+          fi
+          if [ "${{ inputs.package }}" = "pixel-config" ] || [ "${{ inputs.package }}" = "all" ]; then
+            publish_one packages/config
           fi
