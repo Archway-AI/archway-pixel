@@ -49,7 +49,7 @@ export type CustomerPrivacyReader = {
 /** "DE" stays; Shopify's "USCA" becomes "US-CA"; Archway CMP's own `archwayRegion` wins. */
 const regionOf = (p: CustomerPrivacyReader): string | undefined => {
   const r = p.archwayRegion || p.getRegion?.() || undefined;
-  return r && /^[A-Z]{4}$/.test(r) ? `${r.slice(0, 2)}-${r.slice(2)}` : r;
+  return r?.replace(/^([A-Z]{2})([A-Z0-9]{1,3})$/, "$1-$2");
 };
 
 const hasGpc = (win: Window): boolean => { try { return (win.navigator as { globalPrivacyControl?: boolean }).globalPrivacyControl === true; } catch { return false; } };

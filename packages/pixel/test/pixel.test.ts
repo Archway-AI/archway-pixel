@@ -226,14 +226,22 @@ describe("consent reading from window.Shopify.customerPrivacy", () => {
   const install = (over: Record<string, unknown>) => { (window as unknown as { Shopify: unknown }).Shopify = { customerPrivacy: { analyticsProcessingAllowed: () => true, marketingAllowed: () => false, preferencesProcessingAllowed: () => false, saleOfDataAllowed: () => true, shouldShowBanner: () => false, ...over } }; };
   afterEach(() => { delete (window as unknown as { Shopify?: unknown }).Shopify; });
 
-  it("normalises Shopify's USCA region and prefers the CMP's archwayRegion", async () => {
+  it.each([
+    ["USCA", "US-CA"], ["IEL", "IE-L"], ["GBENG", "GB-ENG"], ["AUACT", "AU-ACT"], ["MXCMX", "MX-CMX"],
+    ["FR75", "FR-75"], ["GBW1A", "GB-W1A"],
+    ["US-CA", "US-CA"], ["GB-ENG", "GB-ENG"], ["IE-L", "IE-L"],
+    ["US", "US"], ["GB", "GB"], ["IE", "IE"], ["DE", "DE"],
+    ["usca", "usca"], ["GBeng", "GBeng"], ["1EAB", "1EAB"], ["US*", "US*"], ["USABCD", "USABCD"], ["", undefined],
+  ])("reads Shopify region %j as %j", async (input, expected) => {
     const { shopifyConsent } = await import("../src/consent.ts");
-    install({ getRegion: () => "USCA" });
-    expect(shopifyConsent().read().region).toBe("US-CA");
+    install({ getRegion: () => input });
+    expect(shopifyConsent().read().region).toBe(expected);
+  });
+
+  it("prefers the CMP's archwayRegion", async () => {
+    const { shopifyConsent } = await import("../src/consent.ts");
     install({ getRegion: () => "USCA", archwayRegion: "US-NY", archwayCmp: true });
     expect(shopifyConsent().read()).toMatchObject({ region: "US-NY", source: "cmp" });
-    install({ getRegion: () => "DE" });
-    expect(shopifyConsent().read().region).toBe("DE");
   });
 
   it("is undecided while an opt-in banner waits, and treats a throwing API as no signal", async () => {
